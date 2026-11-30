@@ -23,6 +23,13 @@ public class Repo extends BaseEntity {
 
     private String accessToken;
 
+    /// Separate repository holding the Entire checkpoints (Entire CLI `checkpoint_remote` setting), e.g.
+    /// https://github.com/user/repo-checkpoints. Null/blank means checkpoints live in this repository itself.
+    private String checkpointWebUrl;
+
+    /// Access token for {@link #checkpointWebUrl}; null/blank reuses {@link #accessToken}
+    private String checkpointAccessToken;
+
     /// Last successful checkpoint sync time (Unix milliseconds), null means never synced
     private Long lastSuccessfulSyncAt;
 }

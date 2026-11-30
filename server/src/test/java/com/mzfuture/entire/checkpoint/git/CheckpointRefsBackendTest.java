@@ -69,6 +69,44 @@ class CheckpointRefsBackendTest {
         assertEquals("{\"x\":1}\n", reader.getFileContent(1L, loc.get().revision(), "0/full.jsonl").orElseThrow());
     }
 
+    /// Entire CLI checkpoint_remote: commits in the code repository, checkpoint refs in a separate one.
+    @Test
+    void fetchesCheckpointRefsFromSeparateCheckpointRemote(@TempDir Path tmp) throws Exception {
+        File codeDir = tmp.resolve("code").toFile();
+        try (Git git = Git.init().setDirectory(codeDir).setInitialBranch("main").call()) {
+            Files.writeString(codeDir.toPath().resolve("README.md"), "hello\n");
+            git.add().addFilepattern("README.md").call();
+            git.commit().setMessage("Add readme\n\nEntire-Checkpoint: " + ULID)
+                    .setAuthor("t", "t@t").setCommitter("t", "t@t").call();
+        }
+        File checkpointsDir = tmp.resolve("checkpoints").toFile();
+        try (Git git = Git.init().setDirectory(checkpointsDir).setInitialBranch("main").call()) {
+            writeOrphanCheckpoint(git.getRepository());
+        }
+        String codeUrl = "file://" + codeDir.getAbsolutePath();
+        String checkpointsUrl = "file://" + checkpointsDir.getAbsolutePath();
+
+        GitProperties props = new GitProperties();
+        props.setDataPath(tmp.resolve("data").toString());
+        GitOperationServiceImpl ops = new GitOperationServiceImpl(props);
+        String prefix = CheckpointGitReader.CHECKPOINT_REFS_PREFIX;
+
+        assertTrue(ops.listRemoteRefs(codeUrl, prefix).isEmpty());
+        assertEquals(List.of(REF), ops.listRemoteRefs(checkpointsUrl, prefix));
+
+        ops.cloneRepository(1L, codeUrl, "main", 0);
+        ops.fetchRefSpecs(1L, checkpointsUrl, List.of("+" + prefix + "*:" + prefix + "*"));
+
+        CheckpointGitReader reader = new CheckpointGitReader(ops);
+        Map<String, String> refs = reader.listCheckpointRefs(1L);
+        assertTrue(refs.containsKey(ULID), "checkpoint ref should be fetched from the checkpoint remote: " + refs);
+        Optional<CheckpointGitReader.CheckpointLocation> loc = CheckpointGitReader.locateCheckpoint(ULID, refs, null);
+        assertTrue(loc.isPresent());
+        assertTrue(reader.getFileContent(1L, loc.get().revision(), "metadata.json").orElseThrow().contains(ULID));
+        // The code branch is still the code repository's, untouched by the checkpoint fetch
+        assertEquals(1, reader.walkCommitsFromBranch(1L, "main", null).size());
+    }
+
     @Test
     void fallsBackToLegacyBranchLayout() {
         Optional<CheckpointGitReader.CheckpointLocation> loc =

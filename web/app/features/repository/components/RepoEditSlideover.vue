@@ -59,6 +59,8 @@ const { open, state, resetForm } = useModalForm<RepoUpdateParams>({
   webUrl: '',
   platform: 'GITLAB',
   accessToken: '',
+  checkpointWebUrl: '',
+  checkpointAccessToken: '',
 })
 
 function openEdit(repo: RepoRowVO) {
@@ -68,6 +70,8 @@ function openEdit(repo: RepoRowVO) {
   state.webUrl = repo.webUrl
   state.platform = repo.platform
   state.accessToken = repo.accessToken
+  state.checkpointWebUrl = repo.checkpointWebUrl ?? ''
+  state.checkpointAccessToken = repo.checkpointAccessToken ?? ''
   showAccessToken.value = false
   open.value = true
 }
@@ -83,6 +87,8 @@ async function onSubmit(event: FormSubmitEvent<RepoUpdateParams>) {
       webUrl: event.data.webUrl,
       platform: event.data.platform,
       accessToken: event.data.accessToken,
+      checkpointWebUrl: event.data.checkpointWebUrl,
+      checkpointAccessToken: event.data.checkpointAccessToken,
     }
     await repoApi.update(updateParams)
     message.success('Repository updated successfully')
@@ -165,6 +171,31 @@ defineExpose({
               @click="handleValidateToken"
             />
           </div>
+        </UFormField>
+
+        <UFormField
+          label="Checkpoint Repository URL"
+          name="checkpointWebUrl"
+          help="Only if Entire pushes checkpoints to a separate repository (checkpoint_remote in .entire/settings.json)."
+          :ui="{ label: 'text-sm font-normal mb-1' }"
+        >
+          <UInput v-model="state.checkpointWebUrl" placeholder="https://github.com/user/repo-checkpoints (optional)" class="w-full" />
+        </UFormField>
+
+        <UFormField
+          v-if="state.checkpointWebUrl"
+          label="Checkpoint Repository Access Token"
+          name="checkpointAccessToken"
+          help="Leave empty to use the access token above."
+          :ui="{ label: 'text-sm font-normal mb-1' }"
+        >
+          <UInput
+            v-model="state.checkpointAccessToken"
+            type="password"
+            placeholder="Enter access token (optional)"
+            size="md"
+            class="w-full"
+          />
         </UFormField>
       </UForm>
     </template>

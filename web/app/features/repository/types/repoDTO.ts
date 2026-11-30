@@ -8,6 +8,10 @@ export interface RepoDTO {
   webUrl: string
   platform: string
   accessToken: string
+  /** Separate repository holding the Entire checkpoints (Entire CLI checkpoint_remote), null if they live in this one */
+  checkpointWebUrl?: string | null
+  /** Access token for checkpointWebUrl, null reuses accessToken */
+  checkpointAccessToken?: string | null
   createdAt: number
   updatedAt: number
   /** Last successful checkpoint sync timestamp (ms), null if never synced */
@@ -24,6 +28,8 @@ export interface RepoCreateParams {
   webUrl: string
   platform: string
   accessToken?: string
+  checkpointWebUrl?: string
+  checkpointAccessToken?: string
 }
 
 export interface RepoUpdateParams {
@@ -32,6 +38,8 @@ export interface RepoUpdateParams {
   webUrl: string
   platform: string
   accessToken?: string
+  checkpointWebUrl?: string
+  checkpointAccessToken?: string
 }
 
 export interface RepoSearchParams {

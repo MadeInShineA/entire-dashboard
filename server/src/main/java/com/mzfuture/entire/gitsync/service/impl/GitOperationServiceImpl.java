@@ -257,8 +257,10 @@ public class GitOperationServiceImpl implements GitOperationService {
                 refSpecs.add(new RefSpec("+refs/heads/" + branch + ":refs/heads/" + branch));
             }
             try (Git git = Git.open(repoDir)) {
+                // Fetch from the given URL, not the clone's "origin": checkpoints may live in a separate
+                // repository (Entire CLI checkpoint_remote), and the URL carries the current token
                 FetchCommand fetch = git.fetch()
-                        .setRemote("origin")
+                        .setRemote(authUrl)
                         .setRefSpecs(refSpecs)
                         .setTimeout(gitProperties.getTimeoutSeconds());
                 if (credentials != null) {
@@ -290,8 +292,9 @@ public class GitOperationServiceImpl implements GitOperationService {
             CredentialsProvider credentials = parseCredentials(authUrl);
             List<RefSpec> specs = refSpecs.stream().map(RefSpec::new).toList();
             try (Git git = Git.open(repoDir)) {
+                // Fetch from the given URL, not the clone's "origin" (see fetchBranches)
                 FetchCommand fetch = git.fetch()
-                        .setRemote("origin")
+                        .setRemote(authUrl)
                         .setRefSpecs(specs)
                         .setRemoveDeletedRefs(true)
                         .setTimeout(gitProperties.getTimeoutSeconds());

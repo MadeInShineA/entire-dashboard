@@ -16,6 +16,10 @@ public class RepoDTO {
     private RepositoryPlatform platform;
     @Schema(description = "Access token", example = "ghp_xxxxxxxxxxxx")
     private String accessToken;
+    @Schema(description = "Separate repository holding the Entire checkpoints, null when they live in this repository", example = "https://github.com/user/repo-checkpoints")
+    private String checkpointWebUrl;
+    @Schema(description = "Access token for the checkpoint repository, null reuses accessToken", example = "ghp_xxxxxxxxxxxx")
+    private String checkpointAccessToken;
     @Schema(description = "Creation timestamp", example = "1704067200000")
     private Long createdAt;
     @Schema(description = "Update timestamp", example = "1704067200000")

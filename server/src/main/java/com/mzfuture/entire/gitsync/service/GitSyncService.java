@@ -46,20 +46,28 @@ public interface GitSyncService {
     /// @return sync result
     GitSyncResult syncRepositoryAllBranchesForCheckpoint(Long repoId, String metadataBranch, int cloneDepth);
 
-    /// Fetch metadata branch to latest (only fetch this branch), called before walking content branches to parse checkpoint, ensures reading latest metadata file
+    /// Fetch metadata branch to latest (only fetch this branch), called before walking content branches to parse checkpoint, ensures reading latest metadata file.
+    /// Fetched from the checkpoint remote (see {@link #listCheckpointRemoteBranches}).
     ///
     /// @param repoId repository ID
     /// @param metadataBranch metadata branch name (e.g., entire/checkpoints/v1)
     void fetchMetadataBranch(Long repoId, String metadataBranch);
 
-    /// List remote ref names under a prefix (e.g. "refs/entire/checkpoints/", used by the Entire CLI "refs" checkpoint backend)
+    /// List the branches of the checkpoint remote: the repository's separate checkpoint repository when one is
+    /// configured (Entire CLI `checkpoint_remote`), otherwise the repository itself
+    ///
+    /// @param repoId repository ID
+    /// @return branch names
+    List<String> listCheckpointRemoteBranches(Long repoId);
+
+    /// List checkpoint remote ref names under a prefix (e.g. "refs/entire/checkpoints/", used by the Entire CLI "refs" checkpoint backend)
     ///
     /// @param repoId repository ID
     /// @param prefix ref prefix, must end with "/"
     /// @return full ref names
     List<String> listRemoteRefs(Long repoId, String prefix);
 
-    /// Fetch (force-update and prune) every remote ref under a prefix into the same local namespace
+    /// Fetch (force-update and prune) every checkpoint remote ref under a prefix into the same local namespace
     ///
     /// @param repoId repository ID
     /// @param prefix ref prefix, must end with "/"

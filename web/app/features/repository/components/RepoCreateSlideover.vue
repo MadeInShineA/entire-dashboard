@@ -58,6 +58,8 @@ const { open, state, resetForm } = useModalForm<RepoCreateParams>({
   webUrl: '',
   platform: 'GITLAB',
   accessToken: '',
+  checkpointWebUrl: '',
+  checkpointAccessToken: '',
 })
 
 async function onSubmit(event: FormSubmitEvent<RepoCreateParams>) {
@@ -154,6 +156,31 @@ async function onSubmit(event: FormSubmitEvent<RepoCreateParams>) {
               @click="handleValidateToken"
             />
           </div>
+        </UFormField>
+
+        <UFormField
+          label="Checkpoint Repository URL"
+          name="checkpointWebUrl"
+          help="Only if Entire pushes checkpoints to a separate repository (checkpoint_remote in .entire/settings.json)."
+          :ui="{ label: 'text-sm font-normal mb-1' }"
+        >
+          <UInput v-model="state.checkpointWebUrl" placeholder="https://github.com/user/repo-checkpoints (optional)" class="w-full" />
+        </UFormField>
+
+        <UFormField
+          v-if="state.checkpointWebUrl"
+          label="Checkpoint Repository Access Token"
+          name="checkpointAccessToken"
+          help="Leave empty to use the access token above."
+          :ui="{ label: 'text-sm font-normal mb-1' }"
+        >
+          <UInput
+            v-model="state.checkpointAccessToken"
+            type="password"
+            placeholder="Enter access token (optional)"
+            size="md"
+            class="w-full"
+          />
         </UFormField>
       </UForm>
     </template>

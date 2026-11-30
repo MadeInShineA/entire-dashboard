@@ -30,4 +30,12 @@ public class RepoUpdateParams {
 
     @Schema(description = "Access token for authentication", example = "ghp_xxxxxxxxxxxx")
     private String accessToken;
+
+    @Size(max = 255, message = "Checkpoint repository URL length cannot exceed 255 characters")
+    @org.hibernate.validator.constraints.URL(message = "Checkpoint repository URL format is invalid")
+    @Schema(description = "Separate repository holding the Entire checkpoints (Entire CLI checkpoint_remote); empty when they live in this repository", example = "https://github.com/user/repo-checkpoints")
+    private String checkpointWebUrl;
+
+    @Schema(description = "Access token for the checkpoint repository; empty reuses accessToken", example = "ghp_xxxxxxxxxxxx")
+    private String checkpointAccessToken;
 }

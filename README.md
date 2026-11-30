@@ -148,7 +148,9 @@ Open <http://localhost:8081> and sign in with `admin` / `admin`. To change the c
 
 ## Usage
 
-1. Go to **Repositories**, add a repository with its access token, and sync it.
+1. Go to **Repositories**, add a repository with its access token, and sync it. If Entire pushes checkpoints to a
+   separate repository (`checkpoint_remote` in `.entire/settings.json`), add the code repository and set that one as
+   its **Checkpoint Repository URL** (with its own token if the main token cannot read it).
 2. Open **Overview** for the analytics, **Checkpoints** to search the history, and **Files** to see which session
    wrote each line.
 

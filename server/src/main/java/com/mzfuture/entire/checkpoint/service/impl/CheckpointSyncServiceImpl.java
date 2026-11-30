@@ -19,7 +19,6 @@ import com.mzfuture.entire.common.exception.Errors;
 import com.mzfuture.entire.common.util.SecretMasker;
 import com.mzfuture.entire.gitrepo.entity.Repo;
 import com.mzfuture.entire.gitrepo.repository.RepoRepository;
-import com.mzfuture.entire.gitsync.dto.response.GitBranchesDTO;
 import com.mzfuture.entire.gitsync.service.GitSyncService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -96,7 +95,9 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
                     repoId, metadataBranch, CheckpointGitReader.CHECKPOINT_REFS_PREFIX);
             throw Errors.NO_CHECKPOINTS.toException(
                     "No Entire checkpoints on the remote: neither the {} branch nor any {}* refs exist."
-                            + " Make sure Entire is enabled in this repository and its checkpoints have been pushed.",
+                            + " Make sure Entire is enabled in this repository and its checkpoints have been pushed."
+                            + " If Entire pushes checkpoints to a separate repository (checkpoint_remote in"
+                            + " .entire/settings.json), set it as this repository's checkpoint repository.",
                     metadataBranch, CheckpointGitReader.CHECKPOINT_REFS_PREFIX);
         }
 
@@ -230,9 +231,10 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         return Errors.INTERNAL_ERROR.toException("{}", message);
     }
 
+    /// Whether the checkpoint remote (the separate checkpoint repository, if configured) has the branch
     private boolean remoteHasBranch(Long repoId, String branch) {
-        GitBranchesDTO dto = gitSyncService.getBranches(repoId);
-        return dto.getBranches() != null && dto.getBranches().contains(branch);
+        List<String> branches = gitSyncService.listCheckpointRemoteBranches(repoId);
+        return branches != null && branches.contains(branch);
     }
 
     private String parseTrailer(String fullMessage) {

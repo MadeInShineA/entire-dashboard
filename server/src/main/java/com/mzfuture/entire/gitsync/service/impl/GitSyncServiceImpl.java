@@ -278,30 +278,46 @@ public class GitSyncServiceImpl implements GitSyncService {
 
     @Override
     public void fetchMetadataBranch(Long repoId, String metadataBranch) {
-        Repo repo = repoRepository.findById(repoId)
-                .orElseThrow(() -> Errors.NOT_FOUND.toException("Repository does not exist: " + repoId));
-        GitPlatformAdapter adapter = platformAdapters.get(repo.getPlatform());
-        if (adapter == null) {
-            throw Errors.INTERNAL_ERROR.toException("Unsupported platform type: " + repo.getPlatform());
-        }
-        if (StrUtil.isBlank(repo.getAccessToken())) {
-            throw Errors.INTERNAL_ERROR.toException("Access token cannot be empty");
-        }
-        String authUrl = adapter.buildAuthUrl(repo.getWebUrl(), repo.getAccessToken());
-        gitOperationService.fetchBranches(repoId, authUrl, List.of(metadataBranch));
+        gitOperationService.fetchBranches(repoId, buildCheckpointAuthUrl(repoId), List.of(metadataBranch));
         log.debug("checkpoint metadata branch already fetched to latest: repoId={}, branch={}", repoId, metadataBranch);
     }
 
     @Override
+    public List<String> listCheckpointRemoteBranches(Long repoId) {
+        return gitOperationService.listRemoteBranches(buildCheckpointAuthUrl(repoId));
+    }
+
+    @Override
     public List<String> listRemoteRefs(Long repoId, String prefix) {
-        return gitOperationService.listRemoteRefs(buildAuthUrl(repoId), prefix);
+        return gitOperationService.listRemoteRefs(buildCheckpointAuthUrl(repoId), prefix);
     }
 
     @Override
     public void fetchRefsByPrefix(Long repoId, String prefix) {
         String refSpec = "+" + prefix + "*:" + prefix + "*";
-        gitOperationService.fetchRefSpecs(repoId, buildAuthUrl(repoId), List.of(refSpec));
+        gitOperationService.fetchRefSpecs(repoId, buildCheckpointAuthUrl(repoId), List.of(refSpec));
         log.debug("refs fetched to latest: repoId={}, refSpec={}", repoId, refSpec);
+    }
+
+    /// Auth URL of the remote holding the checkpoints. Entire CLI can push them to a separate repository
+    /// (`checkpoint_remote`); its objects are fetched into the same local clone as the code, so the commit walk
+    /// and the checkpoint reads keep working on one repository.
+    private String buildCheckpointAuthUrl(Long repoId) {
+        Repo repo = repoRepository.findById(repoId)
+                .orElseThrow(() -> Errors.NOT_FOUND.toException("Repository does not exist: " + repoId));
+        if (StrUtil.isBlank(repo.getCheckpointWebUrl())) {
+            return buildAuthUrl(repoId);
+        }
+        GitPlatformAdapter adapter = platformAdapters.get(repo.getPlatform());
+        if (adapter == null) {
+            throw Errors.INTERNAL_ERROR.toException("Unsupported platform type: " + repo.getPlatform());
+        }
+        String token = StrUtil.isNotBlank(repo.getCheckpointAccessToken())
+                ? repo.getCheckpointAccessToken() : repo.getAccessToken();
+        if (StrUtil.isBlank(token)) {
+            throw Errors.INTERNAL_ERROR.toException("Access token cannot be empty");
+        }
+        return adapter.buildAuthUrl(repo.getCheckpointWebUrl().trim(), token);
     }
 
     private String buildAuthUrl(Long repoId) {

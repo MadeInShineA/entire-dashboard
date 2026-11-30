@@ -20,4 +20,11 @@ export const repoFormSchema = v.object({
     v.minLength(1, 'Please select a platform'),
   ),
   accessToken: v.optional(v.string()),
+  // Optional: empty means the checkpoints live in the repository itself
+  checkpointWebUrl: v.optional(v.pipe(
+    v.string(),
+    v.check(value => value.trim() === '' || URL.canParse(value.trim()), 'Please enter a valid URL'),
+    v.maxLength(255, 'URL cannot exceed 255 characters'),
+  )),
+  checkpointAccessToken: v.optional(v.string()),
 })

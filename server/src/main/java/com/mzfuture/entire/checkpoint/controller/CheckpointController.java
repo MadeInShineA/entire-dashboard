@@ -101,7 +101,7 @@ public class CheckpointController {
 
     /// Sync the repositories that were not synced recently (cheap to call on every page load)
     @PostMapping("/sync/auto")
-    @Operation(summary = "Sync stale repositories", description = "Incrementally syncs the repositories neither synced nor tried in the last 2 minutes, skipping those already syncing. Returns which ones were synced or failed.")
+    @Operation(summary = "Sync stale repositories", description = "Incrementally syncs the repositories neither synced nor tried in the last 2 minutes (waiting for one already syncing). Returns which ones were synced or failed.")
     public AutoSyncResultDTO syncAuto() {
         return checkpointSyncService.syncStale(AUTO_SYNC_MIN_AGE_MS);
     }

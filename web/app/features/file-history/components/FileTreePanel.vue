@@ -15,11 +15,18 @@ const emit = defineEmits<{
 
 const query = ref('')
 const aiOnly = ref(false)
+/** Files sessions touched that were deleted since (moved files are listed under their new path) */
+const showDeleted = ref(false)
 
 const entryByPath = computed(() => new Map(props.files.map((f) => [f.path, f])))
+const deletedCount = computed(() => props.files.filter((f) => !f.existsAtHead).length)
+/** Files in scope: deleted ones only when asked for, or when one is open (e.g. from a link) */
+const files = computed(() =>
+  props.files.filter((f) => f.existsAtHead || showDeleted.value || f.path === props.selectedPath)
+)
 const visibleFiles = computed(() => {
   const q = query.value.trim().toLowerCase()
-  return props.files.filter((f) =>
+  return files.value.filter((f) =>
     (!aiOnly.value || f.sessionCount > 0) && (!q || f.path.toLowerCase().includes(q))
   )
 })
@@ -27,7 +34,7 @@ const tree = computed(() => buildRepoTree(visibleFiles.value))
 const aiFolders = computed(() =>
   foldersContaining(tree.value, visibleFiles.value.filter((f) => f.sessionCount > 0).map((f) => f.path))
 )
-const aiFileCount = computed(() => props.files.filter((f) => f.sessionCount > 0).length)
+const aiFileCount = computed(() => files.value.filter((f) => f.sessionCount > 0).length)
 
 // Expanded by default: folders leading to AI-touched files and to the selected file.
 // While filtering, everything is expanded.
@@ -37,7 +44,7 @@ function resetExpansion() {
   if (props.selectedPath) ancestorFolders(tree.value, props.selectedPath).forEach((p) => next.add(p))
   expanded.value = next
 }
-watch(() => props.files, resetExpansion, { immediate: true })
+watch([() => props.files, showDeleted], resetExpansion, { immediate: true })
 watch(() => props.selectedPath, (p) => {
   if (!p) return
   const next = new Set(expanded.value)
@@ -63,8 +70,14 @@ function toggle(path: string) {
       <UInput v-model="query" icon="i-lucide-search" placeholder="Filter files…" size="sm" class="w-full" />
       <div class="flex items-center justify-between gap-2">
         <USwitch v-model="aiOnly" size="sm" label="Only AI-touched" />
-        <span class="text-xs text-muted tabular-nums">{{ aiFileCount }} / {{ files.length }}</span>
+        <span class="text-xs text-muted tabular-nums" title="AI-touched files / files">{{ aiFileCount }} / {{ files.length }}</span>
       </div>
+      <UTooltip
+        v-if="deletedCount"
+        text="Files AI sessions touched that no longer exist. Moved files are listed under their new path."
+      >
+        <USwitch v-model="showDeleted" size="sm" :label="`Show deleted files (${deletedCount})`" />
+      </UTooltip>
     </div>
 
     <div class="flex-1 min-h-0 overflow-auto p-1">

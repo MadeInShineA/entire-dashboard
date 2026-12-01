@@ -21,6 +21,9 @@ public class FileHistoryDTO {
     @Schema(description = "Requested commit (e.g. a checkpoint's), null when reading the branch head")
     private String at;
 
+    @Schema(description = "Path the lines were read from: path, or the path the file had at commit at before being moved")
+    private String versionPath;
+
     @Schema(description = "Whether the file exists at the branch head (or at the `at` commit)")
     private boolean existsAtHead;
 

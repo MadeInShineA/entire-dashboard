@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 @Data
 @Schema(description = "Files of a repository branch, with how many AI sessions touched each")
@@ -15,8 +16,11 @@ public class FileListDTO {
     @Schema(description = "Branch the file list was read from")
     private String branch;
 
-    @Schema(description = "Files at the branch head, plus files touched by sessions that no longer exist there")
+    @Schema(description = "Files at the branch head, plus files touched by sessions and deleted since. Files moved since are listed once, under their current path")
     private List<FileEntryDTO> files;
+
+    @Schema(description = "Paths sessions touched that were moved since: old path -> current path")
+    private Map<String, String> moved;
 
     @Data
     @Schema(description = "One file entry")

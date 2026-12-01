@@ -69,6 +69,43 @@ class CheckpointGitReaderBlameTest {
     }
 
     @Test
+    void findRenamesToHeadFollowsMovesAndIgnoresDeletions(@TempDir Path tmp) throws Exception {
+        File repoDir = tmp.resolve("data/1").toFile();
+        Path root = repoDir.toPath();
+        try (Git git = Git.init().setDirectory(repoDir).setInitialBranch("main").call()) {
+            Files.writeString(root.resolve("Dockerfile"), "FROM alpine\nRUN echo one\nRUN echo two\n");
+            Files.writeString(root.resolve("notes.txt"), "a\nb\nc\nd\n");
+            Files.writeString(root.resolve("gone.txt"), "x\ny\nz\n");
+            git.add().addFilepattern(".").call();
+            git.commit().setMessage("init").setAuthor("a", "a@a").setCommitter("a", "a@a").call();
+
+            // Moved into a subfolder (as in a squash-merged restructure)
+            Files.createDirectories(root.resolve("tools/db-viewer"));
+            Files.move(root.resolve("Dockerfile"), root.resolve("tools/db-viewer/Dockerfile"));
+            // Moved twice
+            Files.createDirectories(root.resolve("docs"));
+            Files.move(root.resolve("notes.txt"), root.resolve("docs/notes.txt"));
+            // Deleted
+            Files.delete(root.resolve("gone.txt"));
+            git.add().addFilepattern(".").call();
+            git.rm().addFilepattern("Dockerfile").addFilepattern("notes.txt").addFilepattern("gone.txt").call();
+            git.commit().setMessage("restructure").setAuthor("a", "a@a").setCommitter("a", "a@a").call();
+
+            Files.move(root.resolve("docs/notes.txt"), root.resolve("docs/README-notes.txt"));
+            git.add().addFilepattern(".").call();
+            git.rm().addFilepattern("docs/notes.txt").call();
+            git.commit().setMessage("rename again").setAuthor("a", "a@a").setCommitter("a", "a@a").call();
+        }
+        GitProperties props = new GitProperties();
+        props.setDataPath(tmp.resolve("data").toString());
+        CheckpointGitReader reader = new CheckpointGitReader(new GitOperationServiceImpl(props));
+
+        assertEquals(
+                java.util.Map.of("Dockerfile", "tools/db-viewer/Dockerfile", "notes.txt", "docs/README-notes.txt"),
+                reader.findRenamesToHead(1L, "main", List.of("Dockerfile", "notes.txt", "gone.txt")));
+    }
+
+    @Test
     void blameExposesTheCheckpointTrailerOfSquashedCommits(@TempDir Path tmp) throws Exception {
         File repoDir = tmp.resolve("data/1").toFile();
         try (Git git = Git.init().setDirectory(repoDir).setInitialBranch("main").call()) {

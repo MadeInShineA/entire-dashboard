@@ -16,7 +16,7 @@ public class AutoSyncResultDTO {
     @Schema(description = "Repositories whose sync failed")
     private List<Failure> failed = new ArrayList<>();
 
-    @Schema(description = "Repositories skipped: synced (or tried) recently, or a sync is already running")
+    @Schema(description = "Repositories skipped: synced (or tried) recently")
     private int skipped;
 
     @Data

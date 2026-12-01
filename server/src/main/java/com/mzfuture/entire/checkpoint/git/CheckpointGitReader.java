@@ -241,6 +241,90 @@ public class CheckpointGitReader {
     /// Regular files and submodule paths at a branch head
     public record BranchFiles(List<String> files, java.util.Set<String> submodules) {}
 
+    /// Where files that no longer exist at a branch head went: follows git renames (and chains of them)
+    /// through the branch history, oldest commit first, diffing each commit against its first parent.
+    /// Only commits that delete one of the tracked paths get a full rename-detecting diff, so this stays
+    /// cheap on long histories.
+    /// @param paths paths absent from the branch head (e.g. listed by sessions before a move)
+    /// @return old path -> its path at the head, only for paths that were moved to an existing file
+    public Map<String, String> findRenamesToHead(Long repoId, String branchName, java.util.Collection<String> paths) {
+        if (paths.isEmpty()) {
+            return Map.of();
+        }
+        File repoDir = new File(gitOperationService.getLocalRepositoryPath(repoId));
+        if (!repoDir.exists() || !new File(repoDir, ".git").exists()) {
+            return Map.of();
+        }
+        String refName = branchName.startsWith("refs/heads/") ? branchName : "refs/heads/" + branchName;
+        try (Repository repository = openRepository(repoDir);
+             RevWalk walk = new RevWalk(repository);
+             DiffFormatter df = new DiffFormatter(DisabledOutputStream.INSTANCE)) {
+            ObjectId head = resolveBranchToCommit(repository, refName);
+            if (head == null) {
+                return Map.of();
+            }
+            df.setRepository(repository);
+            df.setDetectRenames(true);
+            // original path -> where it currently is in the walk
+            Map<String, String> location = new HashMap<>();
+            for (String p : paths) {
+                location.put(p, p);
+            }
+            walk.sort(org.eclipse.jgit.revwalk.RevSort.TOPO);
+            walk.sort(org.eclipse.jgit.revwalk.RevSort.REVERSE, true);
+            walk.markStart(walk.parseCommit(head));
+            for (RevCommit commit : walk) {
+                if (commit.getParentCount() == 0) {
+                    continue;
+                }
+                RevCommit parent = walk.parseCommit(commit.getParent(0));
+                java.util.Set<String> tracked = new java.util.HashSet<>(location.values());
+                if (!deletesAny(repository, parent.getTree(), commit.getTree(), tracked)) {
+                    continue;
+                }
+                Map<String, String> renamed = new HashMap<>();
+                for (DiffEntry e : df.scan(parent.getTree(), commit.getTree())) {
+                    if (e.getChangeType() == DiffEntry.ChangeType.RENAME && tracked.contains(e.getOldPath())) {
+                        renamed.put(e.getOldPath(), e.getNewPath());
+                    }
+                }
+                location.replaceAll((original, current) -> renamed.getOrDefault(current, current));
+            }
+            // Keep only moves that end on a file present at the head
+            Map<String, String> result = new HashMap<>();
+            RevTree headTree = walk.parseCommit(head).getTree();
+            for (Map.Entry<String, String> e : location.entrySet()) {
+                if (!e.getKey().equals(e.getValue())) {
+                    try (TreeWalk tw = TreeWalk.forPath(repository, e.getValue(), headTree)) {
+                        if (tw != null && tw.getFileMode(0) != FileMode.TREE && tw.getFileMode(0) != FileMode.GITLINK) {
+                            result.put(e.getKey(), e.getValue());
+                        }
+                    }
+                }
+            }
+            return result;
+        } catch (IOException e) {
+            log.warn("Rename detection failed: repoId={}, branch={}, error={}", repoId, branchName, e.getMessage());
+            return Map.of();
+        }
+    }
+
+    /// Whether going from parentTree to tree deletes (or moves away) one of the paths
+    private static boolean deletesAny(Repository repository, RevTree parentTree, RevTree tree, java.util.Set<String> paths) throws IOException {
+        try (TreeWalk tw = new TreeWalk(repository)) {
+            tw.addTree(parentTree);
+            tw.addTree(tree);
+            tw.setRecursive(true);
+            tw.setFilter(org.eclipse.jgit.treewalk.filter.PathFilterGroup.createFromStrings(paths));
+            while (tw.next()) {
+                if (tw.getRawMode(0) != 0 && tw.getRawMode(1) == 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /// Blame a file at the head of a local branch: for every line, the commit that last changed it.
     /// Follows renames. Returns empty if the branch or file does not exist; {@link BlameData#binary()} is true for binary files.
     /// @param maxLines lines beyond this are truncated

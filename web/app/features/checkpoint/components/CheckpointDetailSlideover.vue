@@ -108,6 +108,7 @@ async function loadTranscript(sessionId?: number) {
   if (!sessionId) {
     transcriptRaw.value = null
     parsedTranscript.value = null
+    transcriptLoading.value = false
     return
   }
   transcriptLoading.value = true

@@ -49,6 +49,8 @@ public class FileHistoryServiceImpl implements FileHistoryService {
     private final CheckpointService checkpointService;
     private final CheckpointSyncProperties syncProperties;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    /// Rename maps by repo, branch head and the paths asked about (a head or sync change gives a new key)
+    private final Map<String, Map<String, String>> renameCache = new java.util.concurrent.ConcurrentHashMap<>();
 
     public FileHistoryServiceImpl(CheckpointGitReader gitReader,
                                   CheckpointRepository checkpointRepository,
@@ -69,25 +71,35 @@ public class FileHistoryServiceImpl implements FileHistoryService {
         List<String> branches = contentBranches(repoId);
         String effectiveBranch = resolveBranch(branches, branch);
 
-        Map<String, Integer> sessionCounts = new HashMap<>();
+        Map<String, Set<Long>> sessionsByPath = new HashMap<>();
         for (Session s : sessionRepository.findAllByRepoId(repoId)) {
             for (String path : filesTouched(s)) {
-                sessionCounts.merge(path, 1, Integer::sum);
+                sessionsByPath.computeIfAbsent(path, p -> new HashSet<>()).add(s.getId());
             }
         }
 
-        Map<String, FileListDTO.FileEntryDTO> entries = new TreeMap<>();
         CheckpointGitReader.BranchFiles head = effectiveBranch != null
                 ? gitReader.listFiles(repoId, effectiveBranch)
                 : new CheckpointGitReader.BranchFiles(List.of(), Set.of());
+        // Files moved since a session touched them count under their current path, once
+        Set<String> headFiles = new HashSet<>(head.files());
+        Map<String, String> renames = renamesToHead(repoId, effectiveBranch, missingPaths(sessionsByPath.keySet(), head));
+        renames.forEach((oldPath, newPath) -> {
+            Set<Long> moved = sessionsByPath.remove(oldPath);
+            if (moved != null) {
+                sessionsByPath.computeIfAbsent(newPath, p -> new HashSet<>()).addAll(moved);
+            }
+        });
+
+        Map<String, FileListDTO.FileEntryDTO> entries = new TreeMap<>();
         for (String path : head.files()) {
-            entries.put(path, entry(path, sessionCounts.getOrDefault(path, 0), true));
+            entries.put(path, entry(path, sessionsByPath.getOrDefault(path, Set.of()).size(), true));
         }
-        // Files touched by sessions but deleted/renamed since: still useful to see which sessions touched them.
+        // Files touched by sessions and deleted since: still useful to see which sessions touched them.
         // Submodule paths are not files (sessions list them when a submodule pointer changes).
-        sessionCounts.forEach((path, count) -> {
-            if (!head.submodules().contains(path)) {
-                entries.computeIfAbsent(path, p -> entry(p, count, false));
+        sessionsByPath.forEach((path, ids) -> {
+            if (!head.submodules().contains(path) && !headFiles.contains(path)) {
+                entries.put(path, entry(path, ids.size(), false));
             }
         });
 
@@ -95,6 +107,7 @@ public class FileHistoryServiceImpl implements FileHistoryService {
         dto.setBranches(branches);
         dto.setBranch(effectiveBranch);
         dto.setFiles(new ArrayList<>(entries.values()));
+        dto.setMoved(new TreeMap<>(renames));
         return dto;
     }
 
@@ -115,22 +128,48 @@ public class FileHistoryServiceImpl implements FileHistoryService {
         dto.setAt(atCommit);
         dto.setLines(new ArrayList<>());
 
-        // 1) Sessions whose files_touched lists the file
+        // 1) Sessions whose files_touched lists the file, under this path or one it was moved from
         List<Session> repoSessions = sessionRepository.findAllByRepoId(repoId);
+        Set<String> aliases = new HashSet<>(Set.of(path));
+        if (effectiveBranch != null) {
+            CheckpointGitReader.BranchFiles head = gitReader.listFiles(repoId, effectiveBranch);
+            if (head.files().contains(path)) {
+                Set<String> touched = new HashSet<>();
+                repoSessions.forEach(s -> touched.addAll(filesTouched(s)));
+                renamesToHead(repoId, effectiveBranch, missingPaths(touched, head)).forEach((oldPath, newPath) -> {
+                    if (newPath.equals(path)) {
+                        aliases.add(oldPath);
+                    }
+                });
+            }
+        }
         Map<Long, List<Session>> sessionsByCheckpoint = repoSessions.stream()
                 .sorted(Comparator.comparing(Session::getSessionIndex, Comparator.nullsFirst(Integer::compareTo)))
                 .collect(Collectors.groupingBy(Session::getCheckpointId, LinkedHashMap::new, Collectors.toList()));
         Set<Long> touchingSessionIds = new HashSet<>();
         for (Session s : repoSessions) {
-            if (filesTouched(s).contains(path)) {
+            if (filesTouched(s).stream().anyMatch(aliases::contains)) {
                 touchingSessionIds.add(s.getId());
             }
         }
 
         // 2) Line-by-line attribution of the branch head, or of the requested commit
         CheckpointGitReader.BlameData blame;
+        dto.setVersionPath(path);
         if (atCommit != null) {
             blame = gitReader.blameAtCommit(repoId, atCommit, path, MAX_BLAME_LINES).orElse(null);
+            // Before a move the file had one of its old paths
+            for (String oldPath : aliases) {
+                if (blame != null) {
+                    break;
+                }
+                if (!oldPath.equals(path)) {
+                    blame = gitReader.blameAtCommit(repoId, atCommit, oldPath, MAX_BLAME_LINES).orElse(null);
+                    if (blame != null) {
+                        dto.setVersionPath(oldPath);
+                    }
+                }
+            }
         } else {
             blame = effectiveBranch == null ? null
                     : gitReader.blame(repoId, effectiveBranch, path, MAX_BLAME_LINES).orElse(null);
@@ -260,6 +299,34 @@ public class FileHistoryServiceImpl implements FileHistoryService {
         r.setTouchedFile(touched);
         r.setCurrentLines(currentLines);
         return r;
+    }
+
+    /// Paths sessions touched that are neither a file nor a submodule at the head
+    private static Set<String> missingPaths(Set<String> touched, CheckpointGitReader.BranchFiles head) {
+        Set<String> headFiles = new HashSet<>(head.files());
+        Set<String> missing = new HashSet<>();
+        for (String p : touched) {
+            if (!headFiles.contains(p) && !head.submodules().contains(p)) {
+                missing.add(p);
+            }
+        }
+        return missing;
+    }
+
+    /// Old path -> current path for the given paths that were moved (cached per branch head)
+    private Map<String, String> renamesToHead(Long repoId, String branch, Set<String> missing) {
+        if (branch == null || missing.isEmpty()) {
+            return Map.of();
+        }
+        String headSha = gitReader.resolveBranchCommitSha(repoId, branch).orElse(null);
+        if (headSha == null) {
+            return Map.of();
+        }
+        String key = repoId + "|" + branch + "|" + headSha + "|" + String.join("\n", new java.util.TreeSet<>(missing));
+        if (renameCache.size() > 100) {
+            renameCache.clear();
+        }
+        return renameCache.computeIfAbsent(key, k -> gitReader.findRenamesToHead(repoId, branch, missing));
     }
 
     private static FileListDTO.FileEntryDTO entry(String path, int sessionCount, boolean existsAtHead) {

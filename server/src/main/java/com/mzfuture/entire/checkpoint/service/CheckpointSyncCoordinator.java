@@ -61,7 +61,8 @@ public class CheckpointSyncCoordinator {
         }
     }
 
-    /// Sync the repositories neither synced nor tried in the last `minAgeMs`, skipping those already syncing.
+    /// Sync the repositories neither synced nor tried in the last `minAgeMs`; one already syncing is waited for
+    /// and its outcome reported.
     /// Cheap to call often (e.g. on every dashboard load): recent repositories are not touched.
     public AutoSyncResultDTO syncStale(long minAgeMs) {
         AutoSyncResultDTO result = new AutoSyncResultDTO();
@@ -80,7 +81,22 @@ public class CheckpointSyncCoordinator {
             }
             ReentrantLock lock = lockOf(id);
             if (!lock.tryLock()) {
-                result.setSkipped(result.getSkipped() + 1);
+                // Another sync of this repository is running (scheduled job, startup, Sync button):
+                // wait for it and report its outcome instead of syncing again
+                lock.lock();
+                try {
+                    Long after = repoRepository.findById(id).map(Repo::getLastSuccessfulSyncAt).orElse(null);
+                    String failure = lastFailure.get(id);
+                    if (after != null && after > lastSync) {
+                        result.getSynced().add(id);
+                    } else if (failure != null) {
+                        result.getFailed().add(failure(repo, failure));
+                    } else {
+                        result.setSkipped(result.getSkipped() + 1);
+                    }
+                } finally {
+                    lock.unlock();
+                }
                 continue;
             }
             try {

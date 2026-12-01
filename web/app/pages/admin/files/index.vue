@@ -139,6 +139,12 @@ async function loadFiles() {
     if (seq !== filesSeq) return
     fileList.value = list
     branch.value = list.branch ?? undefined
+    // A link to a path the file was moved from (e.g. from an older session): open its current path
+    const movedTo = path.value ? list.moved?.[path.value] : undefined
+    if (movedTo) {
+      path.value = movedTo
+      writeQuery()
+    }
   } catch (e: any) {
     if (seq !== filesSeq) return
     error.value = e?.data?.message || e?.message || 'Failed to load files'
@@ -151,9 +157,16 @@ async function loadFiles() {
 let historySeq = 0
 async function loadHistory() {
   selectedKey.value = null
+  // Opened on a path the file was moved from: use its current path
+  const movedTo = path.value ? fileList.value?.moved?.[path.value] : undefined
+  if (movedTo) {
+    path.value = movedTo
+    writeQuery()
+  }
   const seq = ++historySeq
   if (repoId.value == null || !path.value) {
     history.value = null
+    loadingHistory.value = false
     return
   }
   loadingHistory.value = true
@@ -316,7 +329,7 @@ onMounted(async () => {
                 </h3>
                 <FileSessionList
                   :rows="history.sessions"
-                  :viewed-sha="history.at ? history.headSha : null"
+                  :viewed-sha="at ? (viewedVersion?.checkpoint.commitSha ?? history.headSha) : null"
                   :viewed-time="viewedVersion?.checkpoint.commitTime ?? null"
                   :key-of="keyOf"
                   :slot-by-key="slotByKey"
@@ -359,7 +372,7 @@ onMounted(async () => {
                   :title="viewedVersion
                     ? `As of ${formatDate(new Date(viewedVersion.checkpoint.commitTime), 'YYYY-MM-DD HH:mm')} · ${firstLine(viewedVersion.checkpoint.commitMessage)}`
                     : `As of commit ${at.slice(0, 7)}`"
-                  :description="`The file as it was at commit ${(history.headSha ?? at).slice(0, 7)}, with each line attributed as it was then. Lines changed or removed since are included.`"
+                  :description="`The file as it was at commit ${(history.headSha ?? at).slice(0, 7)}${history.versionPath && history.versionPath !== history.path ? `, when it was ${history.versionPath}` : ''}, with each line attributed as it was then. Lines changed or removed since are included.`"
                   :actions="[{ label: 'Back to current', icon: 'i-lucide-undo-2', color: 'neutral', variant: 'outline', onClick: () => viewAt(CURRENT) }]"
                 />
 

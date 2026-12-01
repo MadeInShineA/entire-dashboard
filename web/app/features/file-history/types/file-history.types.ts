@@ -15,6 +15,8 @@ export interface FileList {
   branches: string[]
   branch: string | null
   files: FileEntry[]
+  /** Paths sessions touched that were moved since: old path -> current path */
+  moved?: Record<string, string>
 }
 
 export interface FileSession {
@@ -45,6 +47,8 @@ export interface FileHistory {
   headSha: string | null
   /** Requested commit (a checkpoint's), null when reading the branch head */
   at: string | null
+  /** Path the lines were read from: `path`, or the path the file had at `at` before being moved */
+  versionPath?: string | null
   /** Whether the file exists at the branch head (or at the `at` commit) */
   existsAtHead: boolean
   binary: boolean

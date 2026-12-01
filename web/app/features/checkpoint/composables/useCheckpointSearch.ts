@@ -58,11 +58,18 @@ export function useCheckpointSearch() {
   const endDateStr = ref(
     (route.query.endDateStr as string) || formatDate(defaultEnd)
   )
-  const repoIds = ref<number[]>(parseRepoIdsFromQuery(route.query.repoIds))
-  // Filtering on a single repository makes it the default elsewhere (e.g. the Files page)
-  const { setLastRepo } = useLastRepo()
-  watch(repoIds, (ids) => {
+  // Without repositories in the URL, default to the last repository used (Repositories / Files
+  // pages), unless the filter was cleared on purpose last time
+  const { lastRepoId, setLastRepo, checkpointsAllRepos, setCheckpointsAllRepos } = useLastRepo()
+  const repoIds = ref<number[]>(
+    route.query.repoIds !== undefined
+      ? parseRepoIdsFromQuery(route.query.repoIds)
+      : !checkpointsAllRepos.value && lastRepoId.value != null ? [lastRepoId.value] : []
+  )
+  // A single repository becomes the default elsewhere too; clearing the filter is remembered
+  watch(repoIds, (ids, prev) => {
     if (ids.length === 1) setLastRepo(ids[0])
+    else if (ids.length === 0 && prev !== undefined) setCheckpointsAllRepos(true)
   }, { immediate: true })
   const commitAuthorNames = ref<string[]>(
     parseCommitAuthorNamesFromQuery(route.query.commitAuthorNames)

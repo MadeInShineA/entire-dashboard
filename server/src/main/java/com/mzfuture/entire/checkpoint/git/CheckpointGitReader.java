@@ -436,26 +436,19 @@ public class CheckpointGitReader {
         }
     }
 
-    /// Locate where a checkpoint's files live. Prefers the refs backend
-    /// (refs/entire/checkpoints/<shard>/<id>, files at tree root), then falls back to the legacy
-    /// branch backend (single metadata branch, files under <id[0:2]>/<id[2:]>/).
+    /// Branch where Entire CLI before 0.13 stored every checkpoint. It is not read, and not fetched:
+    /// it holds no code, so walking it would only add noise.
+    public static final String LEGACY_METADATA_BRANCH = "entire/checkpoints/v1";
+
+    /// Locate where a checkpoint's files live: refs/entire/checkpoints/<shard>/<id>, files at the tree root.
     /// @param checkpointRefs result of {@link #listCheckpointRefs(Long)} (may be empty)
-    /// @param metadataBranchSha commit SHA of the legacy metadata branch, or null if absent
     public static Optional<CheckpointLocation> locateCheckpoint(String checkpointId,
-                                                                Map<String, String> checkpointRefs,
-                                                                String metadataBranchSha) {
-        if (checkpointId == null || checkpointId.length() < 3) {
+                                                                Map<String, String> checkpointRefs) {
+        if (checkpointId == null) {
             return Optional.empty();
         }
         String refSha = checkpointRefs.get(checkpointId);
-        if (refSha != null) {
-            return Optional.of(new CheckpointLocation(refSha, ""));
-        }
-        if (metadataBranchSha != null) {
-            return Optional.of(new CheckpointLocation(metadataBranchSha,
-                    checkpointId.substring(0, 2) + "/" + checkpointId.substring(2) + "/"));
-        }
-        return Optional.empty();
+        return refSha != null ? Optional.of(new CheckpointLocation(refSha, "")) : Optional.empty();
     }
 
     /// Revision holding a checkpoint's files and the directory prefix (empty or ending with "/") of its

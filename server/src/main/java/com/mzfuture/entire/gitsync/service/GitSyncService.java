@@ -38,27 +38,13 @@ public interface GitSyncService {
     /// @return branch list information
     GitBranchesDTO getBranches(Long repoId);
 
-    /// Pull all branches for checkpoint sync: if no local repo, first clone metadata branch then fetch all branches; if repo exists, fetch all branches (not dependent on current HEAD)
+    /// Bring every branch of the repository into the local clone for checkpoint sync (clone first if missing),
+    /// and delete local branches the remote no longer has. The legacy entire/checkpoints/v1 branch is skipped.
     ///
     /// @param repoId repository ID
-    /// @param metadataBranch branch name that only stores checkpoint metadata (e.g., entire/checkpoints/v1), prioritized during clone
     /// @param cloneDepth clone depth, 0=full, >0=shallow clone; negative uses global default
     /// @return sync result
-    GitSyncResult syncRepositoryAllBranchesForCheckpoint(Long repoId, String metadataBranch, int cloneDepth);
-
-    /// Fetch metadata branch to latest (only fetch this branch), called before walking content branches to parse checkpoint, ensures reading latest metadata file.
-    /// Fetched from the checkpoint remote (see {@link #listCheckpointRemoteBranches}).
-    ///
-    /// @param repoId repository ID
-    /// @param metadataBranch metadata branch name (e.g., entire/checkpoints/v1)
-    void fetchMetadataBranch(Long repoId, String metadataBranch);
-
-    /// List the branches of the checkpoint remote: the repository's separate checkpoint repository when one is
-    /// configured (Entire CLI `checkpoint_remote`), otherwise the repository itself
-    ///
-    /// @param repoId repository ID
-    /// @return branch names
-    List<String> listCheckpointRemoteBranches(Long repoId);
+    GitSyncResult syncRepositoryAllBranchesForCheckpoint(Long repoId, int cloneDepth);
 
     /// List checkpoint remote ref names under a prefix (e.g. "refs/entire/checkpoints/", used by the Entire CLI "refs" checkpoint backend)
     ///

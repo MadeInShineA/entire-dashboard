@@ -92,7 +92,7 @@ number of sessions involved.
 ### Support for current Entire CLI releases
 
 - Reads the per-checkpoint refs storage (`refs/entire/checkpoints/<shard>/<id>`) and 26-character ULID checkpoint
-  ids introduced in Entire CLI 0.13, while still reading the legacy `entire/checkpoints/v1` branch.
+  ids introduced in Entire CLI 0.13. The older `entire/checkpoints/v1` branch is no longer read.
 - Records the 0.13.2 session metadata: prompt-cache tokens, model and number of turns.
 
 ### Reliability and security

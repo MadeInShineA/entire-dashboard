@@ -2,7 +2,6 @@ package com.mzfuture.entire.checkpoint.service.impl;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.mzfuture.entire.checkpoint.config.CheckpointSyncProperties;
 import com.mzfuture.entire.checkpoint.dto.response.CheckpointDTO;
 import com.mzfuture.entire.checkpoint.dto.response.FileHistoryDTO;
 import com.mzfuture.entire.checkpoint.dto.response.FileListDTO;
@@ -47,7 +46,6 @@ public class FileHistoryServiceImpl implements FileHistoryService {
     private final SessionRepository sessionRepository;
     private final SessionMapper sessionMapper;
     private final CheckpointService checkpointService;
-    private final CheckpointSyncProperties syncProperties;
     private final ObjectMapper objectMapper = new ObjectMapper();
     /// Rename maps by repo, branch head and the paths asked about (a head or sync change gives a new key)
     private final Map<String, Map<String, String>> renameCache = new java.util.concurrent.ConcurrentHashMap<>();
@@ -56,14 +54,12 @@ public class FileHistoryServiceImpl implements FileHistoryService {
                                   CheckpointRepository checkpointRepository,
                                   SessionRepository sessionRepository,
                                   SessionMapper sessionMapper,
-                                  CheckpointService checkpointService,
-                                  CheckpointSyncProperties syncProperties) {
+                                  CheckpointService checkpointService) {
         this.gitReader = gitReader;
         this.checkpointRepository = checkpointRepository;
         this.sessionRepository = sessionRepository;
         this.sessionMapper = sessionMapper;
         this.checkpointService = checkpointService;
-        this.syncProperties = syncProperties;
     }
 
     @Override
@@ -338,9 +334,9 @@ public class FileHistoryServiceImpl implements FileHistoryService {
     }
 
     private List<String> contentBranches(Long repoId) {
-        String metadataBranch = syncProperties.getBranch();
+        // A clone made by an earlier version may still have the legacy checkpoint branch until its next sync
         return gitReader.listLocalBranchNames(repoId).stream()
-                .filter(b -> !b.equals(metadataBranch))
+                .filter(b -> !b.equals(CheckpointGitReader.LEGACY_METADATA_BRANCH))
                 .toList();
     }
 

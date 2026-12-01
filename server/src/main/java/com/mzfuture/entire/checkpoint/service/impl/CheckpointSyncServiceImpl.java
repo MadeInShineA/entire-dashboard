@@ -74,28 +74,24 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         // (the UI said "synced successfully" while nothing was written and lastSuccessfulSyncAt stayed null).
         Repo repo = repoRepository.findById(repoId)
                 .orElseThrow(() -> Errors.NOT_FOUND.toException("Repository does not exist: {}", repoId));
-        // Entire CLI stores checkpoints either on a legacy metadata branch (entire/checkpoints/v1)
-        // or, since CLI 0.13 by default, as one ref per checkpoint under refs/entire/checkpoints/.
-        // Support both; a repo may even have both if it switched backends.
-        String metadataBranch = syncProperties.getBranch();
-        boolean hasMetadataBranch;
+        // Entire CLI (0.13+) stores each checkpoint as its own ref under refs/entire/checkpoints/.
+        // The older entire/checkpoints/v1 metadata branch is not read.
         boolean hasCheckpointRefs;
         try {
-            hasMetadataBranch = remoteHasBranch(repoId, metadataBranch);
             hasCheckpointRefs = !gitSyncService.listRemoteRefs(repoId, CheckpointGitReader.CHECKPOINT_REFS_PREFIX).isEmpty();
         } catch (Exception e) {
             log.warn("Checkpoint sync: list remote refs failed for repoId={}, error={}", repoId, SecretMasker.mask(e.getMessage()));
             throw failure("Could not read the remote repository", e);
         }
-        if (!hasMetadataBranch && !hasCheckpointRefs) {
-            log.info("Checkpoint sync: repo {} has neither metadata branch {} nor {} refs, skip",
-                    repoId, metadataBranch, CheckpointGitReader.CHECKPOINT_REFS_PREFIX);
+        if (!hasCheckpointRefs) {
+            log.info("Checkpoint sync: repo {} has no {} refs, skip", repoId, CheckpointGitReader.CHECKPOINT_REFS_PREFIX);
             throw Errors.NO_CHECKPOINTS.toException(
-                    "No Entire checkpoints on the remote: neither the {} branch nor any {}* refs exist."
-                            + " Make sure Entire is enabled in this repository and its checkpoints have been pushed."
-                            + " If Entire pushes checkpoints to a separate repository (checkpoint_remote in"
-                            + " .entire/settings.json), set it as this repository's checkpoint repository.",
-                    metadataBranch, CheckpointGitReader.CHECKPOINT_REFS_PREFIX);
+                    "No Entire checkpoints on the remote: no {}* refs exist."
+                            + " Make sure Entire (0.13 or later) is enabled in this repository and its checkpoints"
+                            + " have been pushed. If Entire pushes checkpoints to a separate repository"
+                            + " (checkpoint_remote in .entire/settings.json), set it as this repository's"
+                            + " checkpoint repository.",
+                    CheckpointGitReader.CHECKPOINT_REFS_PREFIX);
         }
 
         // A shallow clone is replaced by a full one during git sync; walk everything again in that case
@@ -103,47 +99,29 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             fullScan = true;
         }
         try {
-            gitSyncService.syncRepositoryAllBranchesForCheckpoint(repoId, metadataBranch, syncProperties.getCloneDepth());
+            gitSyncService.syncRepositoryAllBranchesForCheckpoint(repoId, syncProperties.getCloneDepth());
         } catch (Exception e) {
             log.error("Checkpoint sync: Git sync failed, repoId={}, error={}", repoId, SecretMasker.mask(e.getMessage()));
             throw failure("Git sync failed", e);
         }
 
-        // Fetch checkpoint metadata to latest before walking content branches
-        String metadataRevision = null;
-        if (hasMetadataBranch) {
-            try {
-                gitSyncService.fetchMetadataBranch(repoId, metadataBranch);
-            } catch (Exception e) {
-                log.error("Checkpoint sync: fetch metadata branch failed, repoId={}, branch={}, error={}", repoId, metadataBranch, SecretMasker.mask(e.getMessage()));
-                throw failure("Fetching the " + metadataBranch + " branch failed", e);
-            }
-            metadataRevision = gitReader.resolveBranchCommitSha(repoId, metadataBranch).orElse(null);
-            if (metadataRevision == null) {
-                log.warn("Checkpoint sync: metadata branch has no commit or not found, repoId={}, branch={}", repoId, metadataBranch);
-            }
-        }
-        if (hasCheckpointRefs) {
-            try {
-                gitSyncService.fetchRefsByPrefix(repoId, CheckpointGitReader.CHECKPOINT_REFS_PREFIX);
-            } catch (Exception e) {
-                log.error("Checkpoint sync: fetch checkpoint refs failed, repoId={}, error={}", repoId, SecretMasker.mask(e.getMessage()));
-                throw failure("Fetching checkpoint refs failed", e);
-            }
+        try {
+            gitSyncService.fetchRefsByPrefix(repoId, CheckpointGitReader.CHECKPOINT_REFS_PREFIX);
+        } catch (Exception e) {
+            log.error("Checkpoint sync: fetch checkpoint refs failed, repoId={}, error={}", repoId, SecretMasker.mask(e.getMessage()));
+            throw failure("Fetching checkpoint refs failed", e);
         }
         Map<String, String> checkpointRefs = gitReader.listCheckpointRefs(repoId);
-        if (metadataRevision == null && checkpointRefs.isEmpty()) {
+        if (checkpointRefs.isEmpty()) {
             log.warn("Checkpoint sync: no checkpoint metadata available locally, repoId={}", repoId);
             throw Errors.INTERNAL_ERROR.toException(
                     "Checkpoint data was found on the remote but could not be read after fetching");
         }
 
-        List<String> contentBranches = gitReader.listLocalBranchNames(repoId).stream()
-                .filter(b -> !metadataBranch.equals(b))
-                .toList();
+        List<String> contentBranches = gitReader.listLocalBranchNames(repoId);
         if (contentBranches.isEmpty()) {
             // Not an error: there is simply nothing to walk; fall through so the sync is recorded as successful
-            log.info("Checkpoint sync: repo {} has no content branches (excluding {}), nothing to walk", repoId, metadataBranch);
+            log.info("Checkpoint sync: repo {} has no branches, nothing to walk", repoId);
         }
         // Forget the progress of branches deleted on the remote (their local copy was just removed)
         List<CheckpointSyncState> staleStates = syncStateRepository.findByRepoId(repoId).stream()
@@ -182,7 +160,7 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
                 continue;
             }
             Optional<CheckpointGitReader.CheckpointLocation> locOpt =
-                    CheckpointGitReader.locateCheckpoint(checkpointId, checkpointRefs, metadataRevision);
+                    CheckpointGitReader.locateCheckpoint(checkpointId, checkpointRefs);
             if (locOpt.isEmpty()) {
                 log.debug("Checkpoint storage not found: repoId={}, commit={}, checkpointId={}", repoId, commit.commitSha(), checkpointId);
                 continue;
@@ -248,12 +226,6 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             return new AppException(app.getStatus(), app.getCode(), message);
         }
         return Errors.INTERNAL_ERROR.toException("{}", message);
-    }
-
-    /// Whether the checkpoint remote (the separate checkpoint repository, if configured) has the branch
-    private boolean remoteHasBranch(Long repoId, String branch) {
-        List<String> branches = gitSyncService.listCheckpointRemoteBranches(repoId);
-        return branches != null && branches.contains(branch);
     }
 
     private String parseTrailer(String fullMessage) {

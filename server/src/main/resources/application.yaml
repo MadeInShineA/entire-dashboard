@@ -36,7 +36,6 @@ app:
     sync:
       enabled: true
       cron: "0 */15 * * * ?"
-      branch: entire/checkpoints/v1
       clone-depth: 0   # 0 = full history for commit walk
 
 springdoc:

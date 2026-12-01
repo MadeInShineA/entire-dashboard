@@ -60,7 +60,7 @@ class CheckpointRefsBackendTest {
         Map<String, String> refs = reader.listCheckpointRefs(1L);
         assertTrue(refs.containsKey(ULID), "checkpoint ref should be fetched locally: " + refs);
 
-        Optional<CheckpointGitReader.CheckpointLocation> loc = CheckpointGitReader.locateCheckpoint(ULID, refs, null);
+        Optional<CheckpointGitReader.CheckpointLocation> loc = CheckpointGitReader.locateCheckpoint(ULID, refs);
         assertTrue(loc.isPresent());
         assertEquals("", loc.get().basePath());
         assertTrue(reader.getFileContent(1L, loc.get().revision(), "metadata.json").orElseThrow().contains(ULID));
@@ -98,7 +98,7 @@ class CheckpointRefsBackendTest {
         CheckpointGitReader reader = new CheckpointGitReader(ops);
         Map<String, String> refs = reader.listCheckpointRefs(1L);
         assertTrue(refs.containsKey(ULID), "checkpoint ref should be fetched from the checkpoint remote: " + refs);
-        Optional<CheckpointGitReader.CheckpointLocation> loc = CheckpointGitReader.locateCheckpoint(ULID, refs, null);
+        Optional<CheckpointGitReader.CheckpointLocation> loc = CheckpointGitReader.locateCheckpoint(ULID, refs);
         assertTrue(loc.isPresent());
         assertTrue(reader.getFileContent(1L, loc.get().revision(), "metadata.json").orElseThrow().contains(ULID));
         // The code branch is still the code repository's, untouched by the checkpoint fetch
@@ -106,13 +106,10 @@ class CheckpointRefsBackendTest {
     }
 
     @Test
-    void fallsBackToLegacyBranchLayout() {
-        Optional<CheckpointGitReader.CheckpointLocation> loc =
-                CheckpointGitReader.locateCheckpoint("ae54d67dddc9", Map.of(), "abc123");
-        assertTrue(loc.isPresent());
-        assertEquals("abc123", loc.get().revision());
-        assertEquals("ae/54d67dddc9/", loc.get().basePath());
-        assertTrue(CheckpointGitReader.locateCheckpoint("ae54d67dddc9", Map.of(), null).isEmpty());
+    void checkpointWithoutRefIsNotFound() {
+        assertTrue(CheckpointGitReader.locateCheckpoint("ae54d67dddc9", Map.of()).isEmpty());
+        assertEquals("abc123",
+                CheckpointGitReader.locateCheckpoint("ae54d67dddc9", Map.of("ae54d67dddc9", "abc123")).orElseThrow().revision());
     }
 
     @Test

@@ -17,6 +17,7 @@ import com.mzfuture.entire.gitsync.service.GitOperationService;
 import com.mzfuture.entire.gitsync.service.GitSyncService;
 import com.mzfuture.entire.common.exception.AppException;
 import com.mzfuture.entire.common.exception.Errors;
+import com.mzfuture.entire.checkpoint.git.CheckpointGitReader;
 import com.mzfuture.entire.common.util.SecretMasker;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -218,7 +219,7 @@ public class GitSyncServiceImpl implements GitSyncService {
     }
 
     @Override
-    public GitSyncResult syncRepositoryAllBranchesForCheckpoint(Long repoId, String metadataBranch, int cloneDepth) {
+    public GitSyncResult syncRepositoryAllBranchesForCheckpoint(Long repoId, int cloneDepth) {
         Repo repo = repoRepository.findById(repoId)
                 .orElseThrow(() -> Errors.NOT_FOUND.toException("Repository does not exist: " + repoId));
         GitPlatformAdapter adapter = platformAdapters.get(repo.getPlatform());
@@ -229,15 +230,17 @@ public class GitSyncServiceImpl implements GitSyncService {
             throw Errors.INTERNAL_ERROR.toException("Access token cannot be empty");
         }
         String authUrl = adapter.buildAuthUrl(repo.getWebUrl(), repo.getAccessToken());
-        List<String> remoteBranches = gitOperationService.listRemoteBranches(authUrl);
-        if (remoteBranches == null || remoteBranches.isEmpty()) {
+        // The legacy checkpoint branch holds no code: it is neither fetched nor walked
+        List<String> remoteBranches = gitOperationService.listRemoteBranches(authUrl).stream()
+                .filter(b -> !CheckpointGitReader.LEGACY_METADATA_BRANCH.equals(b))
+                .toList();
+        if (remoteBranches.isEmpty()) {
             throw Errors.INTERNAL_ERROR.toException("No remote branches");
         }
 
         GitSyncResult result = new GitSyncResult();
         result.setRepoId(repoId);
         result.setRepoName(repo.getName());
-        result.setBranch(metadataBranch);
         result.setLocalPath(gitOperationService.getLocalRepositoryPath(repoId));
         result.setSyncTime(System.currentTimeMillis());
 
@@ -256,7 +259,7 @@ public class GitSyncServiceImpl implements GitSyncService {
                 result.setHasUpdate(true);
                 log.info("checkpoint all branches fetch completed: repoId={}, branches={}", repoId, remoteBranches.size());
             } else {
-                String cloneBranch = remoteBranches.contains(metadataBranch) ? metadataBranch : remoteBranches.get(0);
+                String cloneBranch = remoteBranches.get(0);
                 executeWithRetry(() -> {
                     gitOperationService.cloneRepository(repoId, authUrl, cloneBranch, depth);
                     return null;
@@ -269,10 +272,8 @@ public class GitSyncServiceImpl implements GitSyncService {
             }
             // Fetching never removes a branch: drop the ones deleted on the remote (e.g. merged feature
             // branches), or their commits keep being walked and attributed to a branch that no longer exists.
-            // The metadata branch may come from a separate checkpoint remote, so it is always kept.
-            List<String> branchesToKeep = new ArrayList<>(remoteBranches);
-            branchesToKeep.add(metadataBranch);
-            gitOperationService.deleteLocalBranchesExcept(repoId, branchesToKeep);
+            // This also removes a legacy checkpoint branch fetched by earlier versions.
+            gitOperationService.deleteLocalBranchesExcept(repoId, remoteBranches);
         } catch (Exception e) {
             log.error("checkpoint all branches sync failed: repoId={}, error={}", repoId, SecretMasker.mask(e.getMessage()));
             result.setStatus(GitSyncStatus.FAILED.name());
@@ -281,17 +282,6 @@ public class GitSyncServiceImpl implements GitSyncService {
             throw rewrap("Checkpoint sync failed", e);
         }
         return result;
-    }
-
-    @Override
-    public void fetchMetadataBranch(Long repoId, String metadataBranch) {
-        gitOperationService.fetchBranches(repoId, buildCheckpointAuthUrl(repoId), List.of(metadataBranch));
-        log.debug("checkpoint metadata branch already fetched to latest: repoId={}, branch={}", repoId, metadataBranch);
-    }
-
-    @Override
-    public List<String> listCheckpointRemoteBranches(Long repoId) {
-        return gitOperationService.listRemoteBranches(buildCheckpointAuthUrl(repoId));
     }
 
     @Override

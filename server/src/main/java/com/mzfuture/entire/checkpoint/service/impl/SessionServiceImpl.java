@@ -1,6 +1,5 @@
 package com.mzfuture.entire.checkpoint.service.impl;
 
-import com.mzfuture.entire.checkpoint.config.CheckpointSyncProperties;
 import com.mzfuture.entire.checkpoint.dto.response.NormalizedTranscriptDTO;
 import com.mzfuture.entire.checkpoint.dto.response.SessionDTO;
 import com.mzfuture.entire.checkpoint.entity.Checkpoint;
@@ -27,7 +26,6 @@ public class SessionServiceImpl implements SessionService {
     private final SessionMapper sessionMapper;
     private final CheckpointRepository checkpointRepository;
     private final CheckpointGitReader gitReader;
-    private final CheckpointSyncProperties syncProperties;
     private final TranscriptNormalizer transcriptNormalizer;
     private final TranscriptGitDiffer transcriptGitDiffer;
 
@@ -35,14 +33,12 @@ public class SessionServiceImpl implements SessionService {
                                SessionMapper sessionMapper,
                                CheckpointRepository checkpointRepository,
                                CheckpointGitReader gitReader,
-                               CheckpointSyncProperties syncProperties,
                                TranscriptNormalizer transcriptNormalizer,
                                TranscriptGitDiffer transcriptGitDiffer) {
         this.sessionRepository = sessionRepository;
         this.sessionMapper = sessionMapper;
         this.checkpointRepository = checkpointRepository;
         this.gitReader = gitReader;
-        this.syncProperties = syncProperties;
         this.transcriptNormalizer = transcriptNormalizer;
         this.transcriptGitDiffer = transcriptGitDiffer;
     }
@@ -80,9 +76,8 @@ public class SessionServiceImpl implements SessionService {
             return Optional.empty();
         }
         Long repoId = checkpoint.getRepoId();
-        String metadataBranchSha = gitReader.resolveBranchCommitSha(repoId, syncProperties.getBranch()).orElse(null);
         Optional<CheckpointGitReader.CheckpointLocation> locOpt = CheckpointGitReader.locateCheckpoint(
-                checkpoint.getCheckpointId(), gitReader.listCheckpointRefs(repoId), metadataBranchSha);
+                checkpoint.getCheckpointId(), gitReader.listCheckpointRefs(repoId));
         if (locOpt.isEmpty()) {
             return Optional.empty();
         }

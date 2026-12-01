@@ -27,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -147,11 +148,14 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
 
         // Incremental walk by branch: each branch uses its own lastProcessedCommitSha as stopAtSha
         List<CheckpointGitReader.CommitInfo> allCommits = new ArrayList<>();
+        // Branch each commit was first found on: newer CLI versions leave "branch" out of metadata.json
+        Map<String, String> commitBranch = new HashMap<>();
         for (String branchName : contentBranches) {
             String stopAtSha = fullScan ? null : getLastProcessedCommitSha(repoId, branchName);
             log.debug("Checkpoint sync: processing branch {}, repoId={}", branchName, repoId);
             List<CheckpointGitReader.CommitInfo> commits = gitReader.walkCommitsFromBranch(repoId, branchName, stopAtSha);
             allCommits.addAll(commits);
+            commits.forEach(c -> commitBranch.putIfAbsent(c.commitSha(), branchName));
             log.debug("Checkpoint sync: branch {} done, commits={}, repoId={}", branchName, commits.size(), repoId);
         }
         Collections.reverse(allCommits);
@@ -178,6 +182,9 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             CheckpointParseResult parsed = metadataParser.parseCheckpointMetadata(metaJson);
             if (parsed == null || parsed.getCheckpointId() == null) {
                 continue;
+            }
+            if (StrUtil.isBlank(parsed.getBranch())) {
+                parsed.setBranch(commitBranch.get(commit.commitSha()));
             }
             String lastSessionPath = metadataParser.getLastSessionMetadataPath(metaJson);
             if (StrUtil.isNotBlank(lastSessionPath)) {

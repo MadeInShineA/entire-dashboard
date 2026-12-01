@@ -160,8 +160,17 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         }
         Collections.reverse(allCommits);
 
+        // Commits a checkpoint lists under linked_commits: a reset or squash can leave them without a trailer
+        Map<String, String> linkedCheckpointBySha = new HashMap<>();
+        checkpointRefs.forEach((id, refSha) -> gitReader.getFileContent(repoId, refSha, "metadata.json")
+                .ifPresent(json -> metadataParser.parseLinkedCommitShas(json)
+                        .forEach(sha -> linkedCheckpointBySha.putIfAbsent(sha, id))));
+
         for (CheckpointGitReader.CommitInfo commit : allCommits) {
             String checkpointId = parseTrailer(commit.fullMessage());
+            if (checkpointId == null) {
+                checkpointId = linkedCheckpointBySha.get(commit.commitSha());
+            }
             if (checkpointId == null) {
                 continue;
             }

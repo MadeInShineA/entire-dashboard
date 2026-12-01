@@ -48,6 +48,27 @@ public class CheckpointMetadataParser {
         }
     }
 
+    /// SHAs in "linked_commits" (CLI 0.13+): commits the checkpoint belongs to, also when they carry no trailer
+    public List<String> parseLinkedCommitShas(String json) {
+        try {
+            JsonNode linked = objectMapper.readTree(json).get("linked_commits");
+            if (linked == null || !linked.isArray()) {
+                return Collections.emptyList();
+            }
+            List<String> shas = new ArrayList<>();
+            linked.forEach(n -> {
+                String sha = text(n, "sha");
+                if (sha != null && !sha.isBlank()) {
+                    shas.add(sha);
+                }
+            });
+            return shas;
+        } catch (Exception e) {
+            log.debug("Parse linked commits failed: {}", e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
     /// Parse session metadata.json and return agent field (last session).
     public String parseSessionAgent(String sessionMetadataJson) {
         try {

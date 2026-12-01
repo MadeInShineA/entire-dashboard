@@ -4,6 +4,7 @@ import FileSessionList from '~/features/file-history/components/FileSessionList.
 import FileBlameView from '~/features/file-history/components/FileBlameView.vue'
 import FileTreePanel from '~/features/file-history/components/FileTreePanel.vue'
 import { fileHistoryApi } from '~/features/file-history/api/file-history.api'
+import { formatDate } from '~/shared/utils/format'
 import type { CheckpointDTO } from '~/features/checkpoint/types/checkpoint.types'
 import type { RepoDTO } from '~/features/repository/types/repoDTO'
 import type { FileHistory, FileLine, FileList, FileSession } from '~/features/file-history/types/file-history.types'
@@ -21,6 +22,8 @@ const repos = ref<RepoDTO[]>([])
 const repoId = ref<number | undefined>()
 const branch = ref<string | undefined>()
 const path = ref<string | null>(null)
+/** Commit to view the file at (a checkpoint's); null = branch head */
+const at = ref<string | null>(null)
 
 const fileList = ref<FileList | null>(null)
 const history = ref<FileHistory | null>(null)
@@ -59,6 +62,41 @@ const slotByKey = computed(() => {
 })
 const rowByKey = computed(() => new Map((history.value?.sessions ?? []).map((r) => [keyOf(r), r])))
 
+// ---- versions --------------------------------------------------------------
+const CURRENT = 'current'
+const firstLine = (s?: string | null) => s?.split('\n')[0] ?? ''
+
+/** Checkpoint commits that touched the file, newest first: the versions one can view */
+const versions = computed(() => {
+  const seen = new Map<string, FileSession>()
+  for (const r of history.value?.sessions ?? []) {
+    if (r.checkpoint.commitSha && !seen.has(r.checkpoint.commitSha)) seen.set(r.checkpoint.commitSha, r)
+  }
+  return [...seen.values()].sort((a, b) => b.checkpoint.commitTime - a.checkpoint.commitTime)
+})
+const versionItems = computed(() => [
+  { label: `Current (${history.value?.branch ?? 'branch head'})`, value: CURRENT, icon: 'i-lucide-git-branch' },
+  ...versions.value.map((r) => ({
+    label: `${formatDate(new Date(r.checkpoint.commitTime), 'YYYY-MM-DD HH:mm')} · ${r.checkpoint.commitSha.slice(0, 7)} · ${firstLine(r.checkpoint.commitMessage)}`,
+    value: r.checkpoint.commitSha,
+    icon: 'i-lucide-history',
+  })),
+])
+/** Row of the checkpoint being viewed */
+const viewedVersion = computed(() =>
+  at.value ? versions.value.find((r) => r.checkpoint.commitSha.startsWith(at.value!)) ?? null : null
+)
+
+async function viewAt(sha: string | null, focus?: FileSession) {
+  const next = sha === CURRENT ? null : sha
+  if (next === at.value && !focus) return
+  at.value = next
+  writeQuery()
+  await loadHistory()
+  // Highlight the session whose version this is
+  if (focus) selectedKey.value = keyOf(focus)
+}
+
 const aiShare = computed(() => {
   const h = history.value
   if (!h || !h.totalLines) return null
@@ -75,6 +113,7 @@ function readQuery() {
   }
   branch.value = (q.branch as string) || branch.value
   path.value = (q.path as string) || null
+  at.value = (q.at as string) || null
 }
 
 function writeQuery() {
@@ -82,6 +121,7 @@ function writeQuery() {
     ...(repoId.value != null ? { repoId: String(repoId.value) } : {}),
     ...(branch.value ? { branch: branch.value } : {}),
     ...(path.value ? { path: path.value } : {}),
+    ...(path.value && at.value ? { at: at.value } : {}),
   }
   if (JSON.stringify(query) !== JSON.stringify(route.query)) router.replace({ query })
 }
@@ -119,7 +159,7 @@ async function loadHistory() {
   loadingHistory.value = true
   error.value = null
   try {
-    const h = await fileHistoryApi.getHistory(repoId.value, path.value, branch.value)
+    const h = await fileHistoryApi.getHistory(repoId.value, path.value, branch.value, at.value)
     if (seq === historySeq) history.value = h
   } catch (e: any) {
     if (seq === historySeq) {
@@ -137,6 +177,7 @@ function onRepoChange(id: number) {
   setLastRepo(id)
   branch.value = undefined
   path.value = null
+  at.value = null
   history.value = null
   writeQuery()
   loadFiles()
@@ -145,6 +186,7 @@ function onRepoChange(id: number) {
 async function onBranchChange(b: string) {
   if (b === branch.value) return
   branch.value = b
+  at.value = null
   writeQuery()
   await loadFiles()
   await loadHistory()
@@ -153,6 +195,7 @@ async function onBranchChange(b: string) {
 function onSelectFile(p: string) {
   if (p === path.value) return
   path.value = p
+  at.value = null
   writeQuery()
   loadHistory()
 }
@@ -170,11 +213,12 @@ watch(() => route.query, async () => {
   const prevRepo = repoId.value
   const prevBranch = branch.value
   const prevPath = path.value
+  const prevAt = at.value
   readQuery()
   if (repoId.value !== prevRepo || branch.value !== prevBranch) {
     await loadFiles()
     await loadHistory()
-  } else if (path.value !== prevPath) {
+  } else if (path.value !== prevPath || at.value !== prevAt) {
     await loadHistory()
   }
 })
@@ -251,7 +295,8 @@ onMounted(async () => {
                 <h2 class="font-mono text-base font-semibold text-highlighted break-all">{{ history.path }}</h2>
                 <p v-if="aiShare != null" class="text-sm text-muted">
                   <span class="text-highlighted font-semibold">{{ history.checkpointLines }}</span>
-                  of {{ history.totalLines }} lines ({{ aiShare }}%) were last changed in a commit linked to an AI checkpoint
+                  of {{ history.totalLines }} lines ({{ aiShare }}%)
+                  {{ at ? 'at this version' : '' }} were last changed in a commit linked to an AI checkpoint
                 </p>
                 <UIcon v-if="loadingHistory" name="i-lucide-loader-2" class="w-4 h-4 animate-spin text-primary" />
               </div>
@@ -263,24 +308,56 @@ onMounted(async () => {
                 </h3>
                 <FileSessionList
                   :rows="history.sessions"
+                  :viewed-sha="history.at ? history.headSha : null"
+                  :viewed-time="viewedVersion?.checkpoint.commitTime ?? null"
                   :key-of="keyOf"
                   :slot-by-key="slotByKey"
                   :label-by-key="labelByKey"
                   :selected-key="selectedKey"
                   @select="selectedKey = $event"
                   @open="openDetail"
+                  @view-at="(row) => viewAt(row.checkpoint.commitSha, row)"
                 />
                 <p class="text-xs text-muted">
-                  Click a session, or any line it wrote below, to highlight its lines; the panel button opens its transcript and diff for this file.
+                  Click a session, or any line it wrote below, to highlight its lines. The clock button shows the file as it was at
+                  that checkpoint; the panel button opens its transcript and diff for this file.
                   Attribution is per commit: a line belongs to a session when the commit that last changed it carries
                   that session's checkpoint, even if it was edited by hand before committing.
                 </p>
               </section>
 
               <section class="space-y-2">
-                <h3 class="text-sm font-semibold text-highlighted">Line by line</h3>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 class="text-sm font-semibold text-highlighted">Line by line</h3>
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs text-muted">Version</span>
+                    <USelect
+                      :model-value="at ? (viewedVersion?.checkpoint.commitSha ?? at) : CURRENT"
+                      :items="versionItems"
+                      class="w-80 max-w-[70vw]"
+                      size="sm"
+                      :disabled="versions.length === 0"
+                      :loading="loadingHistory"
+                      @update:model-value="viewAt($event as string)"
+                    />
+                  </div>
+                </div>
+
+                <UAlert
+                  v-if="at"
+                  color="info"
+                  variant="subtle"
+                  icon="i-lucide-history"
+                  :title="viewedVersion
+                    ? `As of ${formatDate(new Date(viewedVersion.checkpoint.commitTime), 'YYYY-MM-DD HH:mm')} · ${firstLine(viewedVersion.checkpoint.commitMessage)}`
+                    : `As of commit ${at.slice(0, 7)}`"
+                  :description="`The file as it was at commit ${(history.headSha ?? at).slice(0, 7)}, with each line attributed as it was then. Lines changed or removed since are included.`"
+                  :actions="[{ label: 'Back to current', icon: 'i-lucide-undo-2', color: 'neutral', variant: 'outline', onClick: () => viewAt(CURRENT) }]"
+                />
+
                 <div v-if="!history.existsAtHead" class="text-sm text-muted py-6">
-                  This file no longer exists on <span class="font-mono">{{ history.branch }}</span>.
+                  <template v-if="at">This file did not exist under this path at that commit.</template>
+                  <template v-else>This file no longer exists on <span class="font-mono">{{ history.branch }}</span>.</template>
                 </div>
                 <div v-else-if="history.binary" class="text-sm text-muted py-6">Binary file: no line view.</div>
                 <template v-else>

@@ -57,5 +57,13 @@ class CheckpointGitReaderBlameTest {
         assertTrue(reader.blame(1L, "main", "src/bin.dat", 1000).orElseThrow().binary());
         assertTrue(reader.blame(1L, "main", "missing.txt", 1000).isEmpty());
         assertTrue(reader.blame(1L, "main", "src", 1000).isEmpty());
+
+        // The file as it was at an earlier commit, including the line changed since
+        CheckpointGitReader.BlameData atFirst = reader.blameAtCommit(1L, first.getName(), "a.txt", 1000).orElseThrow();
+        assertEquals(first.getName(), atFirst.headSha());
+        assertEquals(List.of("one", "two", "three"), atFirst.lines().stream().map(CheckpointGitReader.BlameLine::content).toList());
+        assertTrue(atFirst.lines().stream().allMatch(l -> first.getName().equals(l.commitSha())));
+        assertEquals(first.getName(), reader.blameAtCommit(1L, first.getName().substring(0, 7), "a.txt", 1000).orElseThrow().headSha());
+        assertTrue(reader.blameAtCommit(1L, "0000000000000000000000000000000000000000", "a.txt", 1000).isEmpty());
     }
 }

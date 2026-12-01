@@ -41,7 +41,11 @@ export interface FileLine {
 export interface FileHistory {
   path: string
   branch: string | null
+  /** Commit the lines were read at: the branch head, or the `at` commit */
   headSha: string | null
+  /** Requested commit (a checkpoint's), null when reading the branch head */
+  at: string | null
+  /** Whether the file exists at the branch head (or at the `at` commit) */
   existsAtHead: boolean
   binary: boolean
   truncated: boolean

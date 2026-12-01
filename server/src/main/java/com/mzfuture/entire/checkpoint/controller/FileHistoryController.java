@@ -27,10 +27,11 @@ public class FileHistoryController {
     }
 
     @GetMapping("/history")
-    @Operation(summary = "File history", description = "Sessions that touched the file and, for every current line, the checkpoint and session it comes from.")
+    @Operation(summary = "File history", description = "Sessions that touched the file and, for every line, the checkpoint and session it comes from. Lines are those of the branch head, or of commit `at` when given (e.g. a checkpoint's commit).")
     public FileHistoryDTO history(@RequestParam Long repoId,
                                   @RequestParam String path,
-                                  @RequestParam(required = false) String branch) {
-        return fileHistoryService.getFileHistory(repoId, branch, path);
+                                  @RequestParam(required = false) String branch,
+                                  @RequestParam(required = false) String at) {
+        return fileHistoryService.getFileHistory(repoId, branch, path, at);
     }
 }

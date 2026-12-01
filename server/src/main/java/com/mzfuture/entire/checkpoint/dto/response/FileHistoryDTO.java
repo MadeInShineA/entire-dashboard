@@ -15,10 +15,13 @@ public class FileHistoryDTO {
     @Schema(description = "Branch the file was read from")
     private String branch;
 
-    @Schema(description = "Commit SHA of the branch head")
+    @Schema(description = "Commit SHA the lines were read at: the branch head, or the resolved `at` commit")
     private String headSha;
 
-    @Schema(description = "Whether the file exists at the branch head")
+    @Schema(description = "Requested commit (e.g. a checkpoint's), null when reading the branch head")
+    private String at;
+
+    @Schema(description = "Whether the file exists at the branch head (or at the `at` commit)")
     private boolean existsAtHead;
 
     @Schema(description = "Binary file: no line attribution")

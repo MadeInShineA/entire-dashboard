@@ -9,12 +9,20 @@ const props = defineProps<{
   slotByKey: Map<number, number>
   labelByKey: Map<number, string>
   selectedKey: number | null
+  /** Commit the file is viewed at (a checkpoint's); null when viewing the branch head */
+  viewedSha?: string | null
+  /** Commit time of that version: sessions committed after it are dimmed */
+  viewedTime?: number | null
 }>()
 
 const emit = defineEmits<{
   select: [key: number | null]
   open: [row: FileSession]
+  viewAt: [row: FileSession]
 }>()
+
+const isViewed = (row: FileSession) => !!props.viewedSha && row.checkpoint.commitSha === props.viewedSha
+const isLater = (row: FileSession) => props.viewedTime != null && row.checkpoint.commitTime > props.viewedTime
 
 function toggle(row: FileSession) {
   const key = props.keyOf(row)
@@ -31,7 +39,10 @@ function toggle(row: FileSession) {
       v-for="row in rows"
       :key="keyOf(row)"
       class="flex items-start gap-3 px-3 py-2.5 cursor-pointer transition-colors"
-      :class="selectedKey === keyOf(row) ? 'bg-elevated' : 'hover:bg-elevated/50'"
+      :class="[
+        selectedKey === keyOf(row) ? 'bg-elevated' : 'hover:bg-elevated/50',
+        isLater(row) && 'opacity-50',
+      ]"
       @click="toggle(row)"
     >
       <span
@@ -49,10 +60,12 @@ function toggle(row: FileSession) {
           <UBadge v-if="row.session?.agent || row.checkpoint.agent" size="sm" variant="subtle" color="neutral">
             {{ row.session?.agent || row.checkpoint.agent }}
           </UBadge>
-          <UBadge v-if="row.currentLines > 0" size="sm" variant="soft" color="primary">
-            {{ row.currentLines }} current line{{ row.currentLines === 1 ? '' : 's' }}
+          <UBadge v-if="isViewed(row)" size="sm" variant="solid" color="info" icon="i-lucide-history">viewing</UBadge>
+          <UBadge v-if="isLater(row)" size="sm" variant="outline" color="neutral">later</UBadge>
+          <UBadge v-else-if="row.currentLines > 0" size="sm" variant="soft" color="primary">
+            {{ row.currentLines }} {{ viewedSha ? '' : 'current ' }}line{{ row.currentLines === 1 ? '' : 's' }}
           </UBadge>
-          <UBadge v-else size="sm" variant="outline" color="neutral">no current lines</UBadge>
+          <UBadge v-else size="sm" variant="outline" color="neutral">no {{ viewedSha ? '' : 'current ' }}lines</UBadge>
           <UTooltip v-if="!row.touchedFile" text="The session's file list doesn't include this file; lines are attributed through the commit">
             <UBadge size="sm" variant="outline" color="neutral">via commit</UBadge>
           </UTooltip>
@@ -65,6 +78,17 @@ function toggle(row: FileSession) {
           {{ row.checkpoint.commitMessage?.split('\n')[0] }}
         </p>
       </div>
+      <UTooltip text="View the file at this checkpoint">
+        <UButton
+          icon="i-lucide-history"
+          size="xs"
+          :color="isViewed(row) ? 'info' : 'neutral'"
+          :variant="isViewed(row) ? 'soft' : 'ghost'"
+          aria-label="View the file at this checkpoint"
+          :disabled="!row.checkpoint.commitSha"
+          @click.stop="emit('viewAt', row)"
+        />
+      </UTooltip>
       <UButton
         icon="i-lucide-panel-right-open"
         size="xs"

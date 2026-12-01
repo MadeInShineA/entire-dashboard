@@ -25,10 +25,11 @@ export const fileHistoryApi = {
   },
 
   /** Sessions that touched a file + line-by-line attribution */
-  getHistory(repoId: number, path: string, branch?: string | null): Promise<FileHistory> {
+  /** `at`: a commit (e.g. a checkpoint's) to read the file at instead of the branch head */
+  getHistory(repoId: number, path: string, branch?: string | null, at?: string | null): Promise<FileHistory> {
     return $adminApi<FileHistory>('/file/history', {
       method: 'GET',
-      query: { repoId, path, ...(branch ? { branch } : {}) },
+      query: { repoId, path, ...(branch ? { branch } : {}), ...(at ? { at } : {}) },
     })
   },
 }

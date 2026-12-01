@@ -39,6 +39,9 @@ public class FileHistoryServiceImpl implements FileHistoryService {
     /// Lines beyond this are not attributed (keeps responses small for generated / huge files)
     private static final int MAX_BLAME_LINES = 5000;
 
+    /// A full or abbreviated commit SHA (rejects other revision syntax)
+    private static final java.util.regex.Pattern COMMIT_SHA = java.util.regex.Pattern.compile("[0-9a-fA-F]{7,64}");
+
     private final CheckpointGitReader gitReader;
     private final CheckpointRepository checkpointRepository;
     private final SessionRepository sessionRepository;
@@ -96,15 +99,20 @@ public class FileHistoryServiceImpl implements FileHistoryService {
     }
 
     @Override
-    public FileHistoryDTO getFileHistory(Long repoId, String branch, String path) {
+    public FileHistoryDTO getFileHistory(Long repoId, String branch, String path, String at) {
         if (path == null || path.isBlank()) {
             throw Errors.BAD_REQUEST.toException("path is required");
+        }
+        String atCommit = at == null || at.isBlank() ? null : at.trim();
+        if (atCommit != null && !COMMIT_SHA.matcher(atCommit).matches()) {
+            throw Errors.BAD_REQUEST.toException("at must be a commit SHA");
         }
         String effectiveBranch = resolveBranch(contentBranches(repoId), branch);
 
         FileHistoryDTO dto = new FileHistoryDTO();
         dto.setPath(path);
         dto.setBranch(effectiveBranch);
+        dto.setAt(atCommit);
         dto.setLines(new ArrayList<>());
 
         // 1) Sessions whose files_touched lists the file
@@ -119,9 +127,14 @@ public class FileHistoryServiceImpl implements FileHistoryService {
             }
         }
 
-        // 2) Line-by-line attribution of the current version
-        CheckpointGitReader.BlameData blame = effectiveBranch == null ? null
-                : gitReader.blame(repoId, effectiveBranch, path, MAX_BLAME_LINES).orElse(null);
+        // 2) Line-by-line attribution of the branch head, or of the requested commit
+        CheckpointGitReader.BlameData blame;
+        if (atCommit != null) {
+            blame = gitReader.blameAtCommit(repoId, atCommit, path, MAX_BLAME_LINES).orElse(null);
+        } else {
+            blame = effectiveBranch == null ? null
+                    : gitReader.blame(repoId, effectiveBranch, path, MAX_BLAME_LINES).orElse(null);
+        }
         Map<String, Checkpoint> checkpointByCommit = new HashMap<>();
         if (blame != null) {
             dto.setExistsAtHead(true);

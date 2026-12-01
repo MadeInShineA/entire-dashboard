@@ -9,5 +9,6 @@ public interface FileHistoryService {
     FileListDTO listFiles(Long repoId, String branch);
 
     /// Sessions that touched a file and per-line checkpoint/session attribution of its current content
-    FileHistoryDTO getFileHistory(Long repoId, String branch, String path);
+    /// @param at commit to read the file at (e.g. a checkpoint's commit); null for the branch head
+    FileHistoryDTO getFileHistory(Long repoId, String branch, String path, String at);
 }

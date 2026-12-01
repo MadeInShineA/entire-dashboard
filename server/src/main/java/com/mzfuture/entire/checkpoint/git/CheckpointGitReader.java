@@ -245,14 +245,26 @@ public class CheckpointGitReader {
     /// Follows renames. Returns empty if the branch or file does not exist; {@link BlameData#binary()} is true for binary files.
     /// @param maxLines lines beyond this are truncated
     public Optional<BlameData> blame(Long repoId, String branchName, String path, int maxLines) {
+        String refName = branchName.startsWith("refs/heads/") ? branchName : "refs/heads/" + branchName;
+        return blame(repoId, refName, path, maxLines, true);
+    }
+
+    /// Blame a file as it was at a given commit (e.g. a checkpoint's commit). Same result shape as
+    /// {@link #blame(Long, String, String, int)}; {@link BlameData#headSha()} is that commit.
+    public Optional<BlameData> blameAtCommit(Long repoId, String commitSha, String path, int maxLines) {
+        return blame(repoId, commitSha, path, maxLines, false);
+    }
+
+    private Optional<BlameData> blame(Long repoId, String revision, String path, int maxLines, boolean isBranch) {
         File repoDir = new File(gitOperationService.getLocalRepositoryPath(repoId));
         if (!repoDir.exists() || !new File(repoDir, ".git").exists()) {
             return Optional.empty();
         }
-        String refName = branchName.startsWith("refs/heads/") ? branchName : "refs/heads/" + branchName;
         try (Repository repository = openRepository(repoDir);
              Git git = new Git(repository)) {
-            ObjectId head = resolveBranchToCommit(repository, refName);
+            ObjectId head = isBranch
+                    ? resolveBranchToCommit(repository, revision)
+                    : repository.resolve(revision + "^{commit}");
             if (head == null) {
                 return Optional.empty();
             }
@@ -291,7 +303,7 @@ public class CheckpointGitReader {
             }
             return Optional.of(new BlameData(head.getName(), false, total > count, lines));
         } catch (IOException | GitAPIException e) {
-            log.warn("Blame failed: repoId={}, branch={}, path={}, error={}", repoId, branchName, path, e.getMessage());
+            log.warn("Blame failed: repoId={}, revision={}, path={}, error={}", repoId, revision, path, e.getMessage());
             return Optional.empty();
         }
     }

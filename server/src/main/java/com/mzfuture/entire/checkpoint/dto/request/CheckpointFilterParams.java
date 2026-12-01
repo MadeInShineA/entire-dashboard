@@ -7,7 +7,7 @@ import lombok.Data;
 import java.util.List;
 
 @Data
-@Schema(description = "Checkpoint filter params for repos and commit-authors dropdown")
+@Schema(description = "Checkpoint filter params for the repos, commit-authors and branches dropdowns")
 public class CheckpointFilterParams {
 
     @NotNull(message = "startTime is required")
@@ -18,11 +18,14 @@ public class CheckpointFilterParams {
     @Schema(description = "End time (Unix epoch milliseconds)", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long endTime;
 
-    @Schema(description = "Repository IDs (when filtering commit-authors)")
+    @Schema(description = "Repository IDs (ignored when listing repos)")
     private List<Long> repoIds;
 
-    @Schema(description = "Commit author names (when filtering repos)")
+    @Schema(description = "Commit author names (ignored when listing commit authors)")
     private List<String> commitAuthorNames;
+
+    @Schema(description = "Branch names (ignored when listing branches)")
+    private List<String> branches;
 
     @Schema(description = "Commit message (fuzzy)")
     private String commitMessage;

@@ -62,6 +62,13 @@ public class CheckpointController {
         return checkpointService.getCommitAuthorsForFilter(params);
     }
 
+    /// Get distinct branches for filter dropdown
+    @GetMapping("/branches")
+    @Operation(summary = "Get branches for filter", description = "Returns distinct branch names from checkpoints matching the filter")
+    public List<String> getBranches(@ModelAttribute @Valid CheckpointFilterParams params) {
+        return checkpointService.getBranchesForFilter(params);
+    }
+
     /// Commit time of the oldest and newest checkpoint (default date range of the Checkpoints page)
     @GetMapping("/time-bounds")
     @Operation(summary = "Get checkpoint time bounds", description = "Returns the commit time of the oldest and newest checkpoint; both null when there are none")

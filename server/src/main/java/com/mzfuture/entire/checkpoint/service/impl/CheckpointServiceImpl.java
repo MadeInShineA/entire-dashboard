@@ -94,6 +94,9 @@ public class CheckpointServiceImpl implements CheckpointService {
         if (params.getCommitAuthorNames() != null && !params.getCommitAuthorNames().isEmpty()) {
             b.and(q.commitAuthorName.in(params.getCommitAuthorNames()));
         }
+        if (params.getBranches() != null && !params.getBranches().isEmpty()) {
+            b.and(q.branch.in(params.getBranches()));
+        }
         if (StrUtil.isNotBlank(params.getBranch())) {
             b.and(q.branch.containsIgnoreCase(params.getBranch()));
         }
@@ -168,6 +171,11 @@ public class CheckpointServiceImpl implements CheckpointService {
     @Override
     public List<String> getCommitAuthorsForFilter(CheckpointFilterParams params) {
         return filterRepository.findDistinctCommitAuthors(params);
+    }
+
+    @Override
+    public List<String> getBranchesForFilter(CheckpointFilterParams params) {
+        return filterRepository.findDistinctBranches(params);
     }
 
     @Override

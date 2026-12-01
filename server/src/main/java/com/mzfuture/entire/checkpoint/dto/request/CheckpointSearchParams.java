@@ -15,6 +15,9 @@ public class CheckpointSearchParams {
     @Schema(description = "Commit author names (multi-select, exact match)", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private List<String> commitAuthorNames;
 
+    @Schema(description = "Branch names (multi-select, exact match)", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+    private List<String> branches;
+
     @Schema(description = "Branch name (fuzzy)", requiredMode = Schema.RequiredMode.NOT_REQUIRED, example = "main")
     private String branch;
 

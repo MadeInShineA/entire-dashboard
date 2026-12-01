@@ -33,13 +33,16 @@ export interface CheckpointSearchParams {
   endTime?: number
   repoIds?: number[]
   commitAuthorNames?: string[]
+  branches?: string[]
   commitMessage?: string
 }
 
+/** Each dropdown endpoint ignores its own filter (repos ignore repoIds, and so on) */
 export interface CheckpointFilterParams {
   startTime: number
   endTime: number
   repoIds?: number[]
   commitAuthorNames?: string[]
+  branches?: string[]
   commitMessage?: string
 }

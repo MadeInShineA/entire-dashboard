@@ -25,6 +25,8 @@ public interface CheckpointService {
 
     List<String> getCommitAuthorsForFilter(CheckpointFilterParams params);
 
+    List<String> getBranchesForFilter(CheckpointFilterParams params);
+
     /// Commit time of the oldest and newest checkpoint
     CheckpointTimeBoundsDTO getTimeBounds();
 

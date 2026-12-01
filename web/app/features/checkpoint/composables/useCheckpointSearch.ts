@@ -33,7 +33,8 @@ function parseRepoIdsFromQuery(val: string | string[] | undefined): number[] {
   return str.split(',').map((s) => Number(s.trim())).filter((n) => !Number.isNaN(n))
 }
 
-function parseCommitAuthorNamesFromQuery(val: string | string[] | undefined): string[] {
+/** Pipe-separated names (authors, branches) from the URL */
+function parseNamesFromQuery(val: string | null | (string | null)[] | undefined): string[] {
   if (!val) return []
   const str = Array.isArray(val) ? val[0] : val
   if (!str) return []
@@ -71,9 +72,8 @@ export function useCheckpointSearch() {
     if (ids.length === 1) setLastRepo(ids[0])
     else if (ids.length === 0 && prev !== undefined) setCheckpointsAllRepos(true)
   }, { immediate: true })
-  const commitAuthorNames = ref<string[]>(
-    parseCommitAuthorNamesFromQuery(route.query.commitAuthorNames)
-  )
+  const commitAuthorNames = ref<string[]>(parseNamesFromQuery(route.query.commitAuthorNames))
+  const branches = ref<string[]>(parseNamesFromQuery(route.query.branches))
   const commitMessage = ref((route.query.commitMessage as string) || '')
 
   const pager = reactive({
@@ -94,8 +94,10 @@ export function useCheckpointSearch() {
   const isLoading = ref(false)
   const repoOptions = ref<RepoOption[]>([])
   const commitAuthorOptions = ref<string[]>([])
+  const branchOptions = ref<string[]>([])
   const loadingRepos = ref(false)
   const loadingAuthors = ref(false)
+  const loadingBranches = ref(false)
 
   const startTime = computed(() => {
     const [y, m, day] = startDateStr.value.split('-').map(Number)
@@ -110,23 +112,20 @@ export function useCheckpointSearch() {
     return d.getTime()
   })
 
+  /** All active filters; each dropdown endpoint ignores its own one on the server */
   const filterParams = computed(() => ({
     startTime: startTime.value,
     endTime: endTime.value,
     commitMessage: commitMessage.value || undefined,
     repoIds: repoIds.value.length ? repoIds.value : undefined,
     commitAuthorNames: commitAuthorNames.value.length ? commitAuthorNames.value : undefined,
+    branches: branches.value.length ? branches.value : undefined,
   }))
 
   async function fetchRepos() {
     loadingRepos.value = true
     try {
-      repoOptions.value = await checkpointApi.getRepos({
-        startTime: startTime.value,
-        endTime: endTime.value,
-        commitMessage: commitMessage.value || undefined,
-        commitAuthorNames: commitAuthorNames.value.length ? commitAuthorNames.value : undefined,
-      })
+      repoOptions.value = await checkpointApi.getRepos(filterParams.value)
     } finally {
       loadingRepos.value = false
     }
@@ -135,30 +134,25 @@ export function useCheckpointSearch() {
   async function fetchCommitAuthors() {
     loadingAuthors.value = true
     try {
-      commitAuthorOptions.value = await checkpointApi.getCommitAuthors({
-        startTime: startTime.value,
-        endTime: endTime.value,
-        repoIds: repoIds.value.length ? repoIds.value : undefined,
-        commitMessage: commitMessage.value || undefined,
-      })
+      commitAuthorOptions.value = await checkpointApi.getCommitAuthors(filterParams.value)
     } finally {
       loadingAuthors.value = false
+    }
+  }
+
+  async function fetchBranches() {
+    loadingBranches.value = true
+    try {
+      branchOptions.value = await checkpointApi.getBranches(filterParams.value)
+    } finally {
+      loadingBranches.value = false
     }
   }
 
   async function fetchList() {
     isLoading.value = true
     try {
-      const res = await checkpointApi.search(
-        {
-          startTime: startTime.value,
-          endTime: endTime.value,
-          repoIds: repoIds.value.length ? repoIds.value : undefined,
-          commitAuthorNames: commitAuthorNames.value.length ? commitAuthorNames.value : undefined,
-          commitMessage: commitMessage.value || undefined,
-        },
-        { page: pager.page, size: pager.size }
-      )
+      const res = await checkpointApi.search(filterParams.value, { page: pager.page, size: pager.size })
       listData.value = res.data || []
       listPager.value = res
     } catch {
@@ -170,7 +164,7 @@ export function useCheckpointSearch() {
   }
 
   async function refresh() {
-    await Promise.all([fetchRepos(), fetchCommitAuthors(), fetchList()])
+    await Promise.all([fetchRepos(), fetchCommitAuthors(), fetchBranches(), fetchList()])
   }
 
   async function onPageChange(page: number) {
@@ -196,6 +190,9 @@ export function useCheckpointSearch() {
     if (commitAuthorNames.value.length) {
       query.commitAuthorNames = commitAuthorNames.value.join(ARRAY_SEP)
     }
+    if (branches.value.length) {
+      query.branches = branches.value.join(ARRAY_SEP)
+    }
     await router.replace({ query })
   }
 
@@ -209,7 +206,7 @@ export function useCheckpointSearch() {
   )
 
   watch(
-    [repoIds, commitAuthorNames, commitMessage],
+    [repoIds, commitAuthorNames, branches, commitMessage],
     () => {
       if (!ready) return
       pager.page = 1
@@ -263,6 +260,7 @@ export function useCheckpointSearch() {
     endDateStr.value = formatDate(new Date())
     repoIds.value = []
     commitAuthorNames.value = []
+    branches.value = []
     commitMessage.value = ''
     pager.page = 1
     // refresh and syncToUrl are triggered by watchers
@@ -280,6 +278,7 @@ export function useCheckpointSearch() {
     endDateStr,
     repoIds,
     commitAuthorNames,
+    branches,
     commitMessage,
     pager,
     pageSizeOptions,
@@ -288,8 +287,10 @@ export function useCheckpointSearch() {
     isLoading,
     repoOptions,
     commitAuthorOptions,
+    branchOptions,
     loadingRepos,
     loadingAuthors,
+    loadingBranches,
     refresh,
     onPageChange,
     resetFilters,

@@ -28,6 +28,17 @@
         :loading="loadingAuthors"
       />
     </UFormField>
+    <UFormField label="Branch">
+      <USelectMenu
+        v-model="branches"
+        multiple
+        value-key="value"
+        :items="branchItems"
+        placeholder="All Branches"
+        class="w-48"
+        :loading="loadingBranches"
+      />
+    </UFormField>
     <UFormField label="Commit Message">
       <UInput
         v-model="commitMessage"
@@ -59,11 +70,14 @@ const props = defineProps<{
   endDateStr: string
   repoIds: number[]
   commitAuthorNames: string[]
+  branches: string[]
   commitMessage: string
   repoOptions: RepoOption[]
   commitAuthorOptions: string[]
+  branchOptions: string[]
   loadingRepos: boolean
   loadingAuthors: boolean
+  loadingBranches: boolean
 }>()
 
 const emit = defineEmits<{
@@ -71,6 +85,7 @@ const emit = defineEmits<{
   'update:endDateStr': [value: string]
   'update:repoIds': [value: number[]]
   'update:commitAuthorNames': [value: string[]]
+  'update:branches': [value: string[]]
   'update:commitMessage': [value: string]
   reset: []
 }>()
@@ -91,13 +106,18 @@ const repoIds = computed({
     emit('update:repoIds', ids.filter((id) => !Number.isNaN(id)))
   },
 })
+/** Select-menu value (items or plain values) to a list of names */
+function toNames(v: unknown): string[] {
+  const arr = Array.isArray(v) ? v : v ? [v] : []
+  return arr.map((x) => (typeof x === 'object' && x != null && 'value' in x ? (x as { value: string }).value : String(x)))
+}
 const commitAuthorNames = computed({
   get: () => props.commitAuthorNames,
-  set: (v) => {
-    const arr = Array.isArray(v) ? v : v ? [v] : []
-    const names = arr.map((x) => (typeof x === 'object' && x != null && 'value' in x ? (x as { value: string }).value : String(x)))
-    emit('update:commitAuthorNames', names)
-  },
+  set: (v) => emit('update:commitAuthorNames', toNames(v)),
+})
+const branches = computed({
+  get: () => props.branches,
+  set: (v) => emit('update:branches', toNames(v)),
 })
 const commitMessage = computed({
   get: () => props.commitMessage,
@@ -109,6 +129,9 @@ const repoItems = computed(() =>
 )
 const commitAuthorItems = computed(() =>
   props.commitAuthorOptions.map((name) => ({ label: name, value: name }))
+)
+const branchItems = computed(() =>
+  props.branchOptions.map((name) => ({ label: name, value: name }))
 )
 
 </script>

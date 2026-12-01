@@ -16,6 +16,7 @@ function buildSearchParams(params: CheckpointSearchParams | CheckpointFilterPara
   if (params.endTime != null) sp.set('endTime', String(params.endTime))
   params.repoIds?.forEach((id) => sp.append('repoIds', String(id)))
   params.commitAuthorNames?.forEach((name) => sp.append('commitAuthorNames', name))
+  params.branches?.forEach((name) => sp.append('branches', name))
   if (params.commitMessage) sp.set('commitMessage', params.commitMessage)
   return sp
 }
@@ -46,6 +47,14 @@ export const checkpointApi = {
   async getCommitAuthors(params: CheckpointFilterParams): Promise<string[]> {
     const sp = buildSearchParams(params)
     return $adminApi<string[]>(`/checkpoint/commit-authors?${sp.toString()}`, {
+      method: 'GET',
+    })
+  },
+
+  /** Get branches for filter dropdown */
+  async getBranches(params: CheckpointFilterParams): Promise<string[]> {
+    const sp = buildSearchParams(params)
+    return $adminApi<string[]>(`/checkpoint/branches?${sp.toString()}`, {
       method: 'GET',
     })
   },

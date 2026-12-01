@@ -13,6 +13,7 @@ const {
   endDateStr,
   repoIds,
   commitAuthorNames,
+  branches,
   commitMessage,
   pager,
   listData,
@@ -20,8 +21,10 @@ const {
   isLoading,
   repoOptions,
   commitAuthorOptions,
+  branchOptions,
   loadingRepos,
   loadingAuthors,
+  loadingBranches,
   onPageChange,
   resetFilters,
   pageSizeOptions,
@@ -44,11 +47,14 @@ const {
           v-model:end-date-str="endDateStr"
           v-model:repo-ids="repoIds"
           v-model:commit-author-names="commitAuthorNames"
+          v-model:branches="branches"
           v-model:commit-message="commitMessage"
           :repo-options="repoOptions"
           :commit-author-options="commitAuthorOptions"
+          :branch-options="branchOptions"
           :loading-repos="loadingRepos"
           :loading-authors="loadingAuthors"
+          :loading-branches="loadingBranches"
           @reset="resetFilters"
         />
         <div v-if="isLoading" class="flex justify-center py-12">

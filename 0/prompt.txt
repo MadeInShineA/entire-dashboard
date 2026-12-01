@@ -1,0 +1,9 @@
+I WANT THIS ENTIRE DASHBOARD REPO TO COMPLETLY MOVE AWA FROM THIS CHECKPOINTS BRANCH
+
+---
+
+I don't want each clone of the repo to use it's local storage, can' I make a docker volume or something ? What do you think
+
+---
+
+Yes please go ahead commit tag push

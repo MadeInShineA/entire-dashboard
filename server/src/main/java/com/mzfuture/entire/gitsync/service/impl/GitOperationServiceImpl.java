@@ -17,14 +17,17 @@ import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.api.errors.TransportException;
 import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.lib.StoredConfig;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.RefSpec;
+import org.eclipse.jgit.transport.URIish;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -73,8 +76,10 @@ public class GitOperationServiceImpl implements GitOperationService {
             // Parse token for authentication
             CredentialsProvider credentials = parseCredentials(authUrl);
 
+            // Clone from the URL without its credentials: JGit stores the clone URL as remote.origin.url,
+            // and a token there would sit in .git/config in clear text
             CloneCommand clone = Git.cloneRepository()
-                    .setURI(authUrl)
+                    .setURI(withoutCredentials(authUrl))
                     .setDirectory(repoDir)
                     .setBranch(branch)
                     .setBranchesToClone(List.of("refs/heads/" + branch))
@@ -257,10 +262,12 @@ public class GitOperationServiceImpl implements GitOperationService {
                 refSpecs.add(new RefSpec("+refs/heads/" + branch + ":refs/heads/" + branch));
             }
             try (Git git = Git.open(repoDir)) {
+                removeCredentialsFromOrigin(git.getRepository());
                 // Fetch from the given URL, not the clone's "origin": checkpoints may live in a separate
-                // repository (Entire CLI checkpoint_remote), and the URL carries the current token
+                // repository (Entire CLI checkpoint_remote). The token goes through the credentials provider
+                // only: a URL carrying it would be written to .git/FETCH_HEAD
                 FetchCommand fetch = git.fetch()
-                        .setRemote(authUrl)
+                        .setRemote(withoutCredentials(authUrl))
                         .setRefSpecs(refSpecs)
                         .setTimeout(gitProperties.getTimeoutSeconds());
                 if (credentials != null) {
@@ -294,7 +301,7 @@ public class GitOperationServiceImpl implements GitOperationService {
             try (Git git = Git.open(repoDir)) {
                 // Fetch from the given URL, not the clone's "origin" (see fetchBranches)
                 FetchCommand fetch = git.fetch()
-                        .setRemote(authUrl)
+                        .setRemote(withoutCredentials(authUrl))
                         .setRefSpecs(specs)
                         .setRemoveDeletedRefs(true)
                         .setTimeout(gitProperties.getTimeoutSeconds());
@@ -317,7 +324,7 @@ public class GitOperationServiceImpl implements GitOperationService {
             CredentialsProvider credentials = parseCredentials(authUrl);
             // heads=false and tags=false means no filtering: every advertised ref is returned
             Collection<Ref> refs = Git.lsRemoteRepository()
-                    .setRemote(authUrl)
+                    .setRemote(withoutCredentials(authUrl))
                     .setCredentialsProvider(credentials)
                     .setHeads(false)
                     .setTags(false)
@@ -338,7 +345,7 @@ public class GitOperationServiceImpl implements GitOperationService {
         try {
             CredentialsProvider credentials = parseCredentials(authUrl);
             Collection<Ref> refs = Git.lsRemoteRepository()
-                    .setRemote(authUrl)
+                    .setRemote(withoutCredentials(authUrl))
                     .setCredentialsProvider(credentials)
                     .setHeads(true)
                     .setTags(false)
@@ -382,6 +389,40 @@ public class GitOperationServiceImpl implements GitOperationService {
     /// Get repository operation lock
     private ReentrantLock getRepoLock(Long repoId) {
         return repoLocks.computeIfAbsent(repoId, k -> new ReentrantLock());
+    }
+
+    /// The URL without its user info (the token): credentials travel through the CredentialsProvider instead,
+    /// so they never land in .git/config, .git/FETCH_HEAD or JGit error messages
+    static String withoutCredentials(String authUrl) {
+        try {
+            URIish uri = new URIish(authUrl);
+            if (uri.getUser() == null && uri.getPass() == null) {
+                return authUrl;
+            }
+            return uri.setUser(null).setPass(null).toString();
+        } catch (URISyntaxException e) {
+            return authUrl;
+        }
+    }
+
+    /// Clones made before credentials were kept out of the URL have the token in remote.origin.url: remove it
+    private static void removeCredentialsFromOrigin(Repository repository) {
+        StoredConfig config = repository.getConfig();
+        String url = config.getString("remote", "origin", "url");
+        if (url == null) {
+            return;
+        }
+        String clean = withoutCredentials(url);
+        if (clean.equals(url)) {
+            return;
+        }
+        config.setString("remote", "origin", "url", clean);
+        try {
+            config.save();
+            log.info("Removed credentials from remote.origin.url: {}", repository.getDirectory());
+        } catch (IOException e) {
+            log.warn("Could not remove credentials from remote.origin.url: {}", e.getMessage());
+        }
     }
 
     /// Parse authentication information

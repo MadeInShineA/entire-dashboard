@@ -15,7 +15,9 @@ import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.PullCommand;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.api.errors.TransportException;
+import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.Ref;
+import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.lib.StoredConfig;
 import org.eclipse.jgit.revwalk.RevCommit;
@@ -278,6 +280,52 @@ public class GitOperationServiceImpl implements GitOperationService {
             }
         } catch (IOException | GitAPIException e) {
             throw gitFailure("Failed to fetch branches", "repoId=" + repoId, e);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public List<String> deleteLocalBranchesExcept(Long repoId, Collection<String> branchesToKeep) {
+        ReentrantLock lock = getRepoLock(repoId);
+        lock.lock();
+        try {
+            File repoDir = new File(getLocalRepositoryPath(repoId));
+            if (!repoDir.exists() || !new File(repoDir, ".git").exists()) {
+                return List.of();
+            }
+            List<String> deleted = new ArrayList<>();
+            try (Git git = Git.open(repoDir)) {
+                Repository repository = git.getRepository();
+                String current = repository.getFullBranch();
+                for (Ref ref : repository.getRefDatabase().getRefsByPrefix(Constants.R_HEADS)) {
+                    String name = Repository.shortenRefName(ref.getName());
+                    if (branchesToKeep.contains(name)) {
+                        continue;
+                    }
+                    if (ref.getName().equals(current)) {
+                        // A checked-out branch cannot be deleted: detach HEAD at its commit first
+                        RefUpdate detach = repository.updateRef(Constants.HEAD, true);
+                        detach.setNewObjectId(ref.getObjectId());
+                        detach.forceUpdate();
+                    }
+                    RefUpdate update = repository.updateRef(ref.getName());
+                    update.setForceUpdate(true);
+                    RefUpdate.Result result = update.delete();
+                    if (result == RefUpdate.Result.FORCED || result == RefUpdate.Result.FAST_FORWARD
+                            || result == RefUpdate.Result.NO_CHANGE) {
+                        deleted.add(name);
+                    } else {
+                        log.warn("Could not delete local branch: repoId={}, branch={}, result={}", repoId, name, result);
+                    }
+                }
+            }
+            if (!deleted.isEmpty()) {
+                log.info("Deleted local branches gone from the remote: repoId={}, branches={}", repoId, deleted);
+            }
+            return deleted;
+        } catch (IOException e) {
+            throw gitFailure("Failed to delete local branches", "repoId=" + repoId, e);
         } finally {
             lock.unlock();
         }

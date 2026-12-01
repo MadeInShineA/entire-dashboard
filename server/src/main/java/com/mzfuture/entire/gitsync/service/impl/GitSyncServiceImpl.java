@@ -21,6 +21,7 @@ import com.mzfuture.entire.common.util.SecretMasker;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -266,6 +267,12 @@ public class GitSyncServiceImpl implements GitSyncService {
                 log.info("checkpoint clone + all branches fetch completed: repoId={}, cloneBranch={}, branches={}",
                         repoId, cloneBranch, remoteBranches.size());
             }
+            // Fetching never removes a branch: drop the ones deleted on the remote (e.g. merged feature
+            // branches), or their commits keep being walked and attributed to a branch that no longer exists.
+            // The metadata branch may come from a separate checkpoint remote, so it is always kept.
+            List<String> branchesToKeep = new ArrayList<>(remoteBranches);
+            branchesToKeep.add(metadataBranch);
+            gitOperationService.deleteLocalBranchesExcept(repoId, branchesToKeep);
         } catch (Exception e) {
             log.error("checkpoint all branches sync failed: repoId={}, error={}", repoId, SecretMasker.mask(e.getMessage()));
             result.setStatus(GitSyncStatus.FAILED.name());

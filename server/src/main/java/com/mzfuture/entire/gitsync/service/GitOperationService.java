@@ -75,6 +75,14 @@ public interface GitOperationService {
     /// @param branchNames List of branch names to fetch
     void fetchBranches(Long repoId, String authUrl, java.util.List<String> branchNames);
 
+    /// Delete the local branches (refs/heads/*) not in the given list, e.g. branches deleted on the remote.
+    /// A checked-out branch is deleted too: HEAD is detached at its commit first.
+    ///
+    /// @param repoId Repository ID
+    /// @param branchesToKeep Short names of the branches to keep
+    /// @return Short names of the deleted branches
+    java.util.List<String> deleteLocalBranchesExcept(Long repoId, java.util.Collection<String> branchesToKeep);
+
     /// Fetch arbitrary refspecs on an existing local repository
     /// (e.g. "+refs/entire/checkpoints/*:refs/entire/checkpoints/*")
     ///

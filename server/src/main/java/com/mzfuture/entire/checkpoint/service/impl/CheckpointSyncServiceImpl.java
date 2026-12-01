@@ -145,6 +145,13 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             // Not an error: there is simply nothing to walk; fall through so the sync is recorded as successful
             log.info("Checkpoint sync: repo {} has no content branches (excluding {}), nothing to walk", repoId, metadataBranch);
         }
+        // Forget the progress of branches deleted on the remote (their local copy was just removed)
+        List<CheckpointSyncState> staleStates = syncStateRepository.findByRepoId(repoId).stream()
+                .filter(s -> !contentBranches.contains(s.getBranch()))
+                .toList();
+        if (!staleStates.isEmpty()) {
+            syncStateRepository.deleteAll(staleStates);
+        }
 
         // Incremental walk by branch: each branch uses its own lastProcessedCommitSha as stopAtSha
         List<CheckpointGitReader.CommitInfo> allCommits = new ArrayList<>();

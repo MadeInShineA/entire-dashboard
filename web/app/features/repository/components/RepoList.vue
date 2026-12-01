@@ -1,5 +1,5 @@
 <script setup lang="tsx">
-import { UButton, UDropdownMenu } from '#components'
+import { NuxtLink, UButton, UDropdownMenu, UTooltip } from '#components'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import type { Row } from '@tanstack/vue-table'
 import { repoApi } from '~/features/repository/api/repo.api'
@@ -14,6 +14,8 @@ import { useSearchPagination } from '~/shared/composables/useSearchPagination'
 const ONE_DAY_MS = 24 * 60 * 60 * 1000
 
 const message = useMessage()
+const router = useRouter()
+const { setLastRepo } = useLastRepo()
 
 const { conditions, pager, pageSizeOptions } = useSearchPagination(
   { keyword: '' },
@@ -33,6 +35,26 @@ watch(
 
 const editModalRef = ref<InstanceType<typeof RepoEditSlideover> | null>(null)
 
+/// Where a repository leads: its checkpoints (the default when a row is clicked) or its files
+const checkpointsLink = (repo: RepoRowVO) => ({ path: '/admin/checkpoints', query: { repoIds: String(repo.id) } })
+const filesLink = (repo: RepoRowVO) => ({ path: '/admin/files', query: { repoId: String(repo.id) } })
+
+/// Clicking a row opens its checkpoints, unless the click was on a link, button or menu inside it
+function onRowSelect(...args: unknown[]) {
+  const e = args.find((a): a is Event => a instanceof Event)
+  const row = args.find((a): a is Row<RepoRowVO> => !!a && typeof a === 'object' && 'original' in a)
+  if (!row) return
+  const target = e?.target as HTMLElement | null
+  if (target?.closest('a, button, [role="menu"], [role="dialog"]')) return
+  setLastRepo(row.original.id)
+  const to = checkpointsLink(row.original)
+  if (e instanceof MouseEvent && (e.metaKey || e.ctrlKey)) {
+    window.open(router.resolve(to).href, '_blank')
+    return
+  }
+  navigateTo(to)
+}
+
 const platformMap: Record<string, string> = {
   GITHUB: 'GitHub',
   GITLAB: 'GitLab',
@@ -46,9 +68,13 @@ const columns = [
     header: 'Name',
     cell: ({ row }: { row: Row<RepoRowVO> }) => {
       return (
-        <div>
-          <div class="text-default">{row.original.name}</div>
-        </div>
+        <NuxtLink
+          to={checkpointsLink(row.original)}
+          onClick={() => setLastRepo(row.original.id)}
+          class="font-medium text-highlighted hover:text-primary hover:underline underline-offset-2"
+        >
+          {row.original.name}
+        </NuxtLink>
       )
     },
   },
@@ -112,9 +138,29 @@ const columns = [
     id: 'actions',
     cell: ({ row }: { row: Row<RepoRowVO> }) => {
       return (
-        <div class="text-right">
+        <div class="flex items-center justify-end gap-1">
+          <UTooltip text="Checkpoints">
+            <UButton
+              to={checkpointsLink(row.original)}
+              onClick={() => setLastRepo(row.original.id)}
+              icon="i-lucide-git-commit-horizontal"
+              color="neutral"
+              variant="ghost"
+              aria-label={`Checkpoints of ${row.original.name}`}
+            />
+          </UTooltip>
+          <UTooltip text="Files">
+            <UButton
+              to={filesLink(row.original)}
+              onClick={() => setLastRepo(row.original.id)}
+              icon="i-lucide-folder-tree"
+              color="neutral"
+              variant="ghost"
+              aria-label={`Files of ${row.original.name}`}
+            />
+          </UTooltip>
           <UDropdownMenu content={{ align: 'end' }} items={getRowMenuItems(row)}>
-            <UButton icon="i-lucide-ellipsis-vertical" color="neutral" variant="ghost" class="ml-auto" />
+            <UButton icon="i-lucide-ellipsis-vertical" color="neutral" variant="ghost" aria-label="More actions" />
           </UDropdownMenu>
           <Popconfirm
             open={row.original.showDeleteConfirm}
@@ -138,8 +184,21 @@ const syncLoading = ref(false)
 const syncRepoName = ref('')
 const syncError = ref<string | null>(null)
 
-const getRowMenuItems = (row: Row<RepoRowVO>): DropdownMenuItem[] => {
-  return [
+const getRowMenuItems = (row: Row<RepoRowVO>): DropdownMenuItem[][] => {
+  return [[
+    {
+      label: 'Checkpoints',
+      icon: 'i-lucide-git-commit-horizontal',
+      to: checkpointsLink(row.original),
+      onSelect: () => setLastRepo(row.original.id),
+    },
+    {
+      label: 'Files',
+      icon: 'i-lucide-folder-tree',
+      to: filesLink(row.original),
+      onSelect: () => setLastRepo(row.original.id),
+    },
+  ], [
     {
       label: 'Edit',
       icon: 'i-lucide-square-pen',
@@ -161,7 +220,7 @@ const getRowMenuItems = (row: Row<RepoRowVO>): DropdownMenuItem[] => {
         row.original.showDeleteConfirm = true
       },
     },
-  ]
+  ]]
 }
 
 function openSyncModal(repo: RepoRowVO) {
@@ -241,7 +300,13 @@ const handleEditOk = () => {
         <RepoCreateSlideover @ok="() => refresh()" />
       </div>
     </div>
-    <UTable :data="tableData" :columns="columns" class="flex-1" />
+    <UTable
+      :data="tableData"
+      :columns="columns"
+      class="flex-1"
+      :ui="{ tbody: '[&>tr]:cursor-pointer [&>tr:hover]:bg-elevated/50' }"
+      @select="onRowSelect"
+    />
 
     <div class="flex justify-between items-center mt-4">
       <div class="text-sm text-default">Total {{ rows?.total || 0 }} items</div>

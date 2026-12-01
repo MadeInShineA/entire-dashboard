@@ -59,6 +59,11 @@ export function useCheckpointSearch() {
     (route.query.endDateStr as string) || formatDate(defaultEnd)
   )
   const repoIds = ref<number[]>(parseRepoIdsFromQuery(route.query.repoIds))
+  // Filtering on a single repository makes it the default elsewhere (e.g. the Files page)
+  const { setLastRepo } = useLastRepo()
+  watch(repoIds, (ids) => {
+    if (ids.length === 1) setLastRepo(ids[0])
+  }, { immediate: true })
   const commitAuthorNames = ref<string[]>(
     parseCommitAuthorNamesFromQuery(route.query.commitAuthorNames)
   )

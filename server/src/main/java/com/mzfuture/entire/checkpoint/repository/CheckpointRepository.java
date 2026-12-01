@@ -2,6 +2,7 @@ package com.mzfuture.entire.checkpoint.repository;
 
 import com.mzfuture.entire.checkpoint.entity.Checkpoint;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.querydsl.QuerydslPredicateExecutor;
 import org.springframework.data.repository.query.Param;
@@ -18,6 +19,11 @@ public interface CheckpointRepository extends JpaRepository<Checkpoint, Long>, Q
     Optional<Checkpoint> findByCheckpointId(String checkpointId);
 
     boolean existsByCheckpointId(String checkpointId);
+
+    /// Refresh the repository name copied onto checkpoints (after a rename)
+    @Modifying
+    @Query("UPDATE Checkpoint c SET c.repoName = :repoName WHERE c.repoId = :repoId")
+    int updateRepoName(@Param("repoId") Long repoId, @Param("repoName") String repoName);
 
     /// Find by repo and 12-digit hex checkpoint id (for upsert)
     Optional<Checkpoint> findByRepoIdAndCheckpointId(Long repoId, String checkpointId);

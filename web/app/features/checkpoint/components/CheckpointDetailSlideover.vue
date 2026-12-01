@@ -100,36 +100,43 @@ function openInFiles(transcriptPath: string) {
   })
 }
 
+/// Incremented per load so a slow response for a previously selected session is discarded
+let transcriptRequest = 0
+
 async function loadTranscript(sessionId?: number) {
+  const request = ++transcriptRequest
   if (!sessionId) {
     transcriptRaw.value = null
     parsedTranscript.value = null
     return
   }
   transcriptLoading.value = true
+  let raw: string | null = null
+  let parsed: ParsedTranscript | null = null
   try {
     try {
-      parsedTranscript.value = await sessionApi.getNormalizedTranscript(sessionId)
-      transcriptRaw.value = null
+      parsed = await sessionApi.getNormalizedTranscript(sessionId)
     } catch {
-      transcriptRaw.value = await sessionApi.getContent(sessionId, 'transcript')
-      parsedTranscript.value = parseTranscript(transcriptRaw.value)
+      raw = await sessionApi.getContent(sessionId, 'transcript')
+      parsed = parseTranscript(raw)
     }
   } catch {
-    transcriptRaw.value = null
-    parsedTranscript.value = null
-  } finally {
-    transcriptLoading.value = false
+    raw = null
+    parsed = null
   }
+  if (request !== transcriptRequest) return
+  transcriptRaw.value = raw
+  parsedTranscript.value = parsed
+  transcriptLoading.value = false
 }
 
 async function selectSession(idx: number) {
   selectedSessionIndex.value = idx
+  selectedFile.value = null
   const session = sessions.value[idx]
   if (session) {
     await loadTranscript(session.id)
   }
-  selectedFile.value = null
 }
 
 function selectFile(file: string) {
@@ -165,13 +172,11 @@ watch(
   { immediate: true }
 )
 
-const stepsLabel = (idx: number) => {
+/// Subtitle under a session: the agent (and model) recorded in its metadata
+const sessionSubtitle = (idx: number) => {
   const session = sessions.value[idx]
   if (!session) return ''
-  if (parsedTranscript.value && idx === selectedSessionIndex.value) {
-    return `${parsedTranscript.value.stepsCount ?? 0} steps`
-  }
-  return ''
+  return [session.agent || 'Unknown agent', session.model].filter(Boolean).join(' · ')
 }
 </script>
 
@@ -223,8 +228,8 @@ const stepsLabel = (idx: number) => {
                 @click="selectSession(i)"
               >
                 <div class="font-medium truncate">{{ s.promptPreview || `Session ${i}` }}</div>
-                <div class="text-xs text-gray-500 mt-0.5">
-                  {{ stepsLabel(i) || 'OpenCode' }}
+                <div class="text-xs text-gray-500 mt-0.5 truncate" :title="sessionSubtitle(i)">
+                  {{ sessionSubtitle(i) }}
                 </div>
               </button>
             </div>

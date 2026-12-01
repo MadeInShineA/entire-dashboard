@@ -15,6 +15,7 @@ definePageMeta({
 
 const route = useRoute()
 const router = useRouter()
+const { lastRepoId, setLastRepo } = useLastRepo()
 
 const repos = ref<RepoDTO[]>([])
 const repoId = ref<number | undefined>()
@@ -68,7 +69,10 @@ const aiShare = computed(() => {
 function readQuery() {
   const q = route.query
   const qRepo = q.repoId ? Number(q.repoId) : undefined
-  if (qRepo != null && !Number.isNaN(qRepo)) repoId.value = qRepo
+  if (qRepo != null && !Number.isNaN(qRepo)) {
+    repoId.value = qRepo
+    setLastRepo(qRepo)
+  }
   branch.value = (q.branch as string) || branch.value
   path.value = (q.path as string) || null
 }
@@ -83,18 +87,24 @@ function writeQuery() {
 }
 
 // ---- loading ---------------------------------------------------------------
+/// A slow response for a previously selected repo/branch must not overwrite the current one
+let filesSeq = 0
 async function loadFiles() {
   if (repoId.value == null) return
+  const seq = ++filesSeq
   loadingFiles.value = true
   error.value = null
   try {
-    fileList.value = await fileHistoryApi.listFiles(repoId.value, branch.value)
-    branch.value = fileList.value.branch ?? undefined
+    const list = await fileHistoryApi.listFiles(repoId.value, branch.value)
+    if (seq !== filesSeq) return
+    fileList.value = list
+    branch.value = list.branch ?? undefined
   } catch (e: any) {
+    if (seq !== filesSeq) return
     error.value = e?.data?.message || e?.message || 'Failed to load files'
     fileList.value = null
   } finally {
-    loadingFiles.value = false
+    if (seq === filesSeq) loadingFiles.value = false
   }
 }
 
@@ -124,6 +134,7 @@ async function loadHistory() {
 function onRepoChange(id: number) {
   if (id === repoId.value) return
   repoId.value = id
+  setLastRepo(id)
   branch.value = undefined
   path.value = null
   history.value = null
@@ -171,7 +182,11 @@ watch(() => route.query, async () => {
 onMounted(async () => {
   readQuery()
   repos.value = await fileHistoryApi.listRepos()
-  if (repoId.value == null && repos.value.length) repoId.value = repos.value[0]!.id
+  // No repository in the URL: the one last used elsewhere, else the first
+  if (repoId.value == null && repos.value.length) {
+    const last = repos.value.find((r) => r.id === lastRepoId.value)
+    repoId.value = (last ?? repos.value[0]!).id
+  }
   writeQuery()
   await loadFiles()
   await loadHistory()

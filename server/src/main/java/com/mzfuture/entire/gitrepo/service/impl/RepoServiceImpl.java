@@ -1,6 +1,7 @@
 package com.mzfuture.entire.gitrepo.service.impl;
 
 import cn.hutool.core.util.StrUtil;
+import com.mzfuture.entire.checkpoint.repository.CheckpointRepository;
 import com.mzfuture.entire.gitrepo.dto.request.RepoCreateParams;
 import com.mzfuture.entire.gitrepo.dto.response.RepoDTO;
 import com.mzfuture.entire.gitrepo.dto.request.RepoSearchParams;
@@ -18,6 +19,9 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Objects;
 
 @Log4j2
 @Service
@@ -26,13 +30,16 @@ public class RepoServiceImpl implements RepoService {
     private final RepoRepository repoRepository;
     private final RepoMapper repoMapper;
     private final GitOperationService gitOperationService;
+    private final CheckpointRepository checkpointRepository;
 
     public RepoServiceImpl(RepoRepository repoRepository,
                           RepoMapper repoMapper,
-                          GitOperationService gitOperationService) {
+                          GitOperationService gitOperationService,
+                          CheckpointRepository checkpointRepository) {
         this.repoRepository = repoRepository;
         this.repoMapper = repoMapper;
         this.gitOperationService = gitOperationService;
+        this.checkpointRepository = checkpointRepository;
     }
 
 @Override
@@ -49,6 +56,7 @@ public class RepoServiceImpl implements RepoService {
     }
 
     @Override
+    @Transactional
     public RepoDTO update(RepoUpdateParams params) {
         Repo repo = repoRepository.findById(params.getId())
                 .orElseThrow(() -> Errors.NOT_FOUND.toException("Repository not found, id: " + params.getId()));
@@ -56,9 +64,13 @@ public class RepoServiceImpl implements RepoService {
         if (repoRepository.existsByNameAndIdNot(params.getName(), params.getId())) {
             throw Errors.INTERNAL_ERROR.toException("Repository name already exists: " + params.getName());
         }
+        String previousName = repo.getName();
         repoMapper.updateEntity(params, repo);
 
         Repo saved = repoRepository.save(repo);
+        if (!Objects.equals(previousName, saved.getName())) {
+            checkpointRepository.updateRepoName(saved.getId(), saved.getName());
+        }
         log.info("Updated repository successfully, ID: {}, Name: {}", saved.getId(), saved.getName());
 
         return repoMapper.toDTO(saved);

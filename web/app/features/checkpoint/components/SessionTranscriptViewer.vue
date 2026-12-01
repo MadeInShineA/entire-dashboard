@@ -103,9 +103,8 @@ function outputText(t: ToolLike): string {
           <div v-if="msg.reasoning" class="text-xs text-gray-500 italic">
             {{ msg.reasoning }}
           </div>
-          <div v-if="msg.text" class="text-sm text-default whitespace-pre-wrap break-words">
-            {{ msg.text }}
-          </div>
+          <!-- Agent replies are Markdown; user prompts above stay literal (often pasted code) -->
+          <MarkdownContent v-if="msg.text" :content="msg.text" class="text-default break-words" />
           <div v-if="(msg.toolsCount ?? 0) > 0" class="flex items-center gap-2">
             <UButton
               size="xs"

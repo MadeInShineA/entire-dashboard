@@ -23,9 +23,12 @@ public class CheckpointFilterRepository {
     private EntityManager entityManager;
 
     public List<RepoOptionDTO> findDistinctRepos(CheckpointFilterParams params) {
+        // Name from the repository itself: checkpoint.repoName is a copy taken at sync time, so a renamed
+        // repository would otherwise be listed twice under the same id
         StringBuilder jpql = new StringBuilder(
-                "SELECT DISTINCT new com.mzfuture.entire.checkpoint.dto.response.RepoOptionDTO(c.repoId, c.repoName) " +
-                        "FROM Checkpoint c WHERE c.commitTime >= :startTime AND c.commitTime <= :endTime AND c.repoName IS NOT NULL ");
+                "SELECT DISTINCT new com.mzfuture.entire.checkpoint.dto.response.RepoOptionDTO(r.id, r.name) " +
+                        "FROM Checkpoint c, Repo r WHERE r.id = c.repoId " +
+                        "AND c.commitTime >= :startTime AND c.commitTime <= :endTime ");
         Map<String, Object> bindParams = new HashMap<>();
         bindParams.put("startTime", params.getStartTime());
         bindParams.put("endTime", params.getEndTime());
@@ -37,7 +40,7 @@ public class CheckpointFilterRepository {
             jpql.append(" AND c.commitAuthorName IN :commitAuthorNames ");
             bindParams.put("commitAuthorNames", params.getCommitAuthorNames());
         }
-        jpql.append(" ORDER BY c.repoName");
+        jpql.append(" ORDER BY r.name");
         TypedQuery<RepoOptionDTO> query = entityManager.createQuery(jpql.toString(), RepoOptionDTO.class);
         bindParams.forEach(query::setParameter);
         return query.getResultList();

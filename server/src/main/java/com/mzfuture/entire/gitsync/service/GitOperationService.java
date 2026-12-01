@@ -68,6 +68,12 @@ public interface GitOperationService {
     /// @return List of branch names
     java.util.List<String> listRemoteBranches(String authUrl);
 
+    /// The remote's default branch (what its HEAD points to), e.g. "main"
+    ///
+    /// @param authUrl URL with authentication
+    /// @return Short branch name, or empty if the remote does not say
+    java.util.Optional<String> getRemoteDefaultBranch(String authUrl);
+
     /// Fetch specified branches on existing local repository (without checkout switch), used for checkpoint multi-branch sync
     ///
     /// @param repoId Repository ID

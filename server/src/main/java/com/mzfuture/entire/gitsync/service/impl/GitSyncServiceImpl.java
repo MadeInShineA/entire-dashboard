@@ -274,6 +274,7 @@ public class GitSyncServiceImpl implements GitSyncService {
             // branches), or their commits keep being walked and attributed to a branch that no longer exists.
             // This also removes a legacy checkpoint branch fetched by earlier versions.
             gitOperationService.deleteLocalBranchesExcept(repoId, remoteBranches);
+            result.setDefaultBranch(gitOperationService.getRemoteDefaultBranch(authUrl).orElse(null));
         } catch (Exception e) {
             log.error("checkpoint all branches sync failed: repoId={}, error={}", repoId, SecretMasker.mask(e.getMessage()));
             result.setStatus(GitSyncStatus.FAILED.name());

@@ -28,6 +28,10 @@ public class GitSyncResult {
     @Schema(description = "Current branch")
     private String branch;
 
+    /// Remote default branch (what its HEAD points to), null if unknown
+    @Schema(description = "Remote default branch")
+    private String defaultBranch;
+
     /// Latest Commit ID
     @Schema(description = "Latest Commit ID")
     private String commitId;

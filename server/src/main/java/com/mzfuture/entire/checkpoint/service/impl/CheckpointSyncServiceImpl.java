@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import com.mzfuture.entire.checkpoint.config.CheckpointSyncProperties;
 import com.mzfuture.entire.checkpoint.entity.Checkpoint;
 import com.mzfuture.entire.checkpoint.entity.CheckpointSyncState;
+import com.mzfuture.entire.checkpoint.git.CheckpointBranchChooser;
 import com.mzfuture.entire.checkpoint.git.CheckpointGitReader;
 import com.mzfuture.entire.checkpoint.git.CheckpointTrailer;
 import com.mzfuture.entire.checkpoint.entity.Session;
@@ -28,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -98,8 +100,10 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         if (gitReader.isShallow(repoId) && syncProperties.getCloneDepth() == 0) {
             fullScan = true;
         }
+        String defaultBranch;
         try {
-            gitSyncService.syncRepositoryAllBranchesForCheckpoint(repoId, syncProperties.getCloneDepth());
+            defaultBranch = gitSyncService.syncRepositoryAllBranchesForCheckpoint(repoId, syncProperties.getCloneDepth())
+                    .getDefaultBranch();
         } catch (Exception e) {
             log.error("Checkpoint sync: Git sync failed, repoId={}, error={}", repoId, SecretMasker.mask(e.getMessage()));
             throw failure("Git sync failed", e);
@@ -131,9 +135,13 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             syncStateRepository.deleteAll(staleStates);
         }
 
+        if (defaultBranch == null || !contentBranches.contains(defaultBranch)) {
+            defaultBranch = contentBranches.contains("main") ? "main" : contentBranches.contains("master") ? "master" : null;
+        }
+
         // Incremental walk by branch: each branch uses its own lastProcessedCommitSha as stopAtSha
         List<CheckpointGitReader.CommitInfo> allCommits = new ArrayList<>();
-        // Branch each commit was first found on: newer CLI versions leave "branch" out of metadata.json
+        // Branch each commit was first found on: only a fallback when no branch can be chosen (see below)
         Map<String, String> commitBranch = new HashMap<>();
         for (String branchName : contentBranches) {
             String stopAtSha = fullScan ? null : getLastProcessedCommitSha(repoId, branchName);
@@ -151,25 +159,36 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
                 .ifPresent(json -> metadataParser.parseLinkedCommitShas(json)
                         .forEach(sha -> linkedCheckpointBySha.putIfAbsent(sha, id))));
 
+        // Group the commits by checkpoint: one checkpoint can be on several commits (rebase, cherry-pick) and a
+        // commit on several branches, but it is stored once, so its commit and branch are chosen below
+        Map<String, Map<String, CheckpointGitReader.CommitInfo>> commitsByCheckpoint = new LinkedHashMap<>();
         for (CheckpointGitReader.CommitInfo commit : allCommits) {
             String checkpointId = parseTrailer(commit.fullMessage());
             if (checkpointId == null) {
                 checkpointId = linkedCheckpointBySha.get(commit.commitSha());
             }
-            if (checkpointId == null) {
-                continue;
+            if (checkpointId != null) {
+                commitsByCheckpoint.computeIfAbsent(checkpointId, k -> new LinkedHashMap<>())
+                        .putIfAbsent(commit.commitSha(), commit);
             }
+        }
+
+        // Distance of every commit from each branch tip, computed once and only if a checkpoint needs it
+        Map<String, Map<String, Integer>> distancesByBranch = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<String, CheckpointGitReader.CommitInfo>> entry : commitsByCheckpoint.entrySet()) {
+            String checkpointId = entry.getKey();
+            Map<String, CheckpointGitReader.CommitInfo> commits = entry.getValue();
             Optional<CheckpointGitReader.CheckpointLocation> locOpt =
                     CheckpointGitReader.locateCheckpoint(checkpointId, checkpointRefs);
             if (locOpt.isEmpty()) {
-                log.debug("Checkpoint storage not found: repoId={}, commit={}, checkpointId={}", repoId, commit.commitSha(), checkpointId);
+                log.debug("Checkpoint storage not found: repoId={}, checkpointId={}", repoId, checkpointId);
                 continue;
             }
             String checkpointRevision = locOpt.get().revision();
             String path = locOpt.get().basePath() + "metadata.json";
             Optional<String> metaOpt = gitReader.getFileContent(repoId, checkpointRevision, path);
             if (metaOpt.isEmpty()) {
-                log.debug("Checkpoint metadata not found: repoId={}, commit={}, path={}", repoId, commit.commitSha(), path);
+                log.debug("Checkpoint metadata not found: repoId={}, checkpointId={}, path={}", repoId, checkpointId, path);
                 continue;
             }
             String metaJson = metaOpt.get();
@@ -177,9 +196,30 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             if (parsed == null || parsed.getCheckpointId() == null) {
                 continue;
             }
-            if (StrUtil.isBlank(parsed.getBranch())) {
-                parsed.setBranch(commitBranch.get(commit.commitSha()));
+
+            // The commit stored by an earlier sync competes too: an incremental walk only sees new commits
+            checkpointRepository.findByRepoIdAndCheckpointId(repoId, parsed.getCheckpointId())
+                    .filter(existing -> existing.getCommitSha() != null && !commits.containsKey(existing.getCommitSha()))
+                    .ifPresent(existing -> commits.put(existing.getCommitSha(), new CheckpointGitReader.CommitInfo(
+                            existing.getCommitSha(), existing.getCommitMessage(), existing.getCommitAuthorName(),
+                            existing.getCommitTime() != null ? existing.getCommitTime() : 0L)));
+            if (distancesByBranch.isEmpty()) {
+                contentBranches.forEach(b -> distancesByBranch.put(b, gitReader.commitDistancesFromTip(repoId, b)));
             }
+            Optional<CheckpointBranchChooser.Choice> choice =
+                    CheckpointBranchChooser.choose(commits.keySet(), distancesByBranch, defaultBranch);
+            CheckpointGitReader.CommitInfo commit;
+            if (choice.isPresent()) {
+                commit = commits.get(choice.get().commitSha());
+                parsed.setBranch(choice.get().branch());
+            } else {
+                // No branch contains any of the commits (should not happen: they were just walked)
+                commit = commits.values().iterator().next();
+                if (StrUtil.isBlank(parsed.getBranch())) {
+                    parsed.setBranch(commitBranch.get(commit.commitSha()));
+                }
+            }
+
             String lastSessionPath = metadataParser.getLastSessionMetadataPath(metaJson);
             if (StrUtil.isNotBlank(lastSessionPath)) {
                 Optional<String> sessionMeta = gitReader.getFileContent(repoId, checkpointRevision, lastSessionPath);

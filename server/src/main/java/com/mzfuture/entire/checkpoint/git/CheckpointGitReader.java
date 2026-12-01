@@ -22,6 +22,7 @@ import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.RefDatabase;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevCommit;
+import org.eclipse.jgit.revwalk.RevSort;
 import org.eclipse.jgit.revwalk.RevTree;
 import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
@@ -148,6 +149,34 @@ public class CheckpointGitReader {
             }
         } catch (IOException e) {
             log.warn("Walk commits from branch failed: repoId={}, branch={}, error={}", repoId, branchName, e.getMessage());
+        }
+        return result;
+    }
+
+    /// How far each commit reachable from a branch's tip is from that tip: 0 for the tip, 1 for its parent, and
+    /// so on (topological order, so a commit always comes after the commits built on it).
+    /// @return commit SHA -> distance; empty if the branch is not found
+    public Map<String, Integer> commitDistancesFromTip(Long repoId, String branchName) {
+        Map<String, Integer> result = new HashMap<>();
+        File repoDir = new File(gitOperationService.getLocalRepositoryPath(repoId));
+        if (!repoDir.exists() || !new File(repoDir, ".git").exists()) {
+            return result;
+        }
+        String refName = branchName.startsWith("refs/heads/") ? branchName : "refs/heads/" + branchName;
+        try (Repository repository = openRepository(repoDir);
+             RevWalk walk = new RevWalk(repository)) {
+            ObjectId branchHead = resolveBranchToCommit(repository, refName);
+            if (branchHead == null) {
+                return result;
+            }
+            walk.sort(RevSort.TOPO);
+            walk.markStart(walk.parseCommit(branchHead));
+            int distance = 0;
+            for (RevCommit c : walk) {
+                result.put(c.getName(), distance++);
+            }
+        } catch (IOException e) {
+            log.warn("Commit distances failed: repoId={}, branch={}, error={}", repoId, branchName, e.getMessage());
         }
         return result;
     }

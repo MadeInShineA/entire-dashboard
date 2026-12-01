@@ -33,6 +33,8 @@ import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
@@ -406,6 +408,40 @@ public class GitOperationServiceImpl implements GitOperationService {
                     .collect(Collectors.toList());
         } catch (GitAPIException e) {
             throw gitFailure("Failed to get remote branch list", null, e);
+        }
+    }
+
+    @Override
+    public Optional<String> getRemoteDefaultBranch(String authUrl) {
+        try {
+            Map<String, Ref> refs = Git.lsRemoteRepository()
+                    .setRemote(withoutCredentials(authUrl))
+                    .setCredentialsProvider(parseCredentials(authUrl))
+                    .setTimeout(gitProperties.getTimeoutSeconds())
+                    .callAsMap();
+            Ref head = refs.get(Constants.HEAD);
+            if (head == null) {
+                return Optional.empty();
+            }
+            if (head.isSymbolic()) {
+                return Optional.of(Repository.shortenRefName(head.getTarget().getName()));
+            }
+            // The server did not say which branch HEAD is: pick among the branches at HEAD's commit
+            List<String> atHead = refs.values().stream()
+                    .filter(r -> r.getName().startsWith(Constants.R_HEADS))
+                    .filter(r -> head.getObjectId() != null && head.getObjectId().equals(r.getObjectId()))
+                    .map(r -> Repository.shortenRefName(r.getName()))
+                    .sorted()
+                    .toList();
+            for (String preferred : List.of("main", "master")) {
+                if (atHead.contains(preferred)) {
+                    return Optional.of(preferred);
+                }
+            }
+            return atHead.stream().findFirst();
+        } catch (GitAPIException e) {
+            log.warn("Could not read the remote default branch: {}", SecretMasker.mask(e.getMessage()));
+            return Optional.empty();
         }
     }
 

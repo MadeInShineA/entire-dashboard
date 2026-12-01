@@ -293,13 +293,18 @@ public class CheckpointGitReader {
             int total = text.size();
             int count = Math.min(total, maxLines);
             List<BlameLine> lines = new ArrayList<>(count);
+            Map<String, Optional<String>> trailerBySha = new HashMap<>();
             for (int i = 0; i < count; i++) {
                 RevCommit c = result.getSourceCommit(i);
+                String trailer = c == null ? null : trailerBySha
+                        .computeIfAbsent(c.getName(), sha -> Optional.ofNullable(CheckpointTrailer.lastCheckpointId(c.getFullMessage())))
+                        .orElse(null);
                 lines.add(new BlameLine(
                         text.getString(i),
                         c != null ? c.getName() : null,
                         c != null ? getAuthorName(c) : null,
-                        c != null ? toCommitTimeMs(c) : 0L));
+                        c != null ? toCommitTimeMs(c) : 0L,
+                        trailer));
             }
             return Optional.of(new BlameData(head.getName(), false, total > count, lines));
         } catch (IOException | GitAPIException e) {
@@ -308,8 +313,9 @@ public class CheckpointGitReader {
         }
     }
 
-    /// One blamed line: its text and the commit that last changed it (commitSha null if unknown)
-    public record BlameLine(String content, String commitSha, String authorName, long commitTime) {}
+    /// One blamed line: its text and the commit that last changed it (commitSha null if unknown).
+    /// checkpointTrailer is that commit's Entire-Checkpoint id, if any.
+    public record BlameLine(String content, String commitSha, String authorName, long commitTime, String checkpointTrailer) {}
 
     /// Blame of a whole file at a branch head
     public record BlameData(String headSha, boolean binary, boolean truncated, List<BlameLine> lines) {}

@@ -5,6 +5,7 @@ import com.mzfuture.entire.checkpoint.config.CheckpointSyncProperties;
 import com.mzfuture.entire.checkpoint.entity.Checkpoint;
 import com.mzfuture.entire.checkpoint.entity.CheckpointSyncState;
 import com.mzfuture.entire.checkpoint.git.CheckpointGitReader;
+import com.mzfuture.entire.checkpoint.git.CheckpointTrailer;
 import com.mzfuture.entire.checkpoint.entity.Session;
 import com.mzfuture.entire.checkpoint.parser.CheckpointMetadataParser;
 import com.mzfuture.entire.checkpoint.parser.CheckpointParseResult;
@@ -29,15 +30,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @Slf4j
 @Service
 public class CheckpointSyncServiceImpl implements CheckpointSyncService {
-
-    /// Legacy CLI ids are 12 hex chars (e.g. c14692dbdbc6); CLI 0.13+ uses 26-char ULIDs (e.g. 01M7TAEQCJ7PEWZ0R86Y40ER61)
-    private static final Pattern TRAILER_PATTERN = Pattern.compile("Entire-Checkpoint:\\s*([0-9A-Za-z]{12,32})\\b", Pattern.CASE_INSENSITIVE);
 
     private final RepoRepository repoRepository;
     private final CheckpointSyncStateRepository syncStateRepository;
@@ -238,15 +234,7 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
     }
 
     private String parseTrailer(String fullMessage) {
-        if (fullMessage == null) {
-            return null;
-        }
-        Matcher m = TRAILER_PATTERN.matcher(fullMessage);
-        String last = null;
-        while (m.find()) {
-            last = m.group(1);
-        }
-        return last;
+        return CheckpointTrailer.lastCheckpointId(fullMessage);
     }
 
     private String getLastProcessedCommitSha(Long repoId, String branch) {

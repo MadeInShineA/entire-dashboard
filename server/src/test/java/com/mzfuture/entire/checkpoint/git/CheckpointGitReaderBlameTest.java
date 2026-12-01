@@ -65,5 +65,24 @@ class CheckpointGitReaderBlameTest {
         assertTrue(atFirst.lines().stream().allMatch(l -> first.getName().equals(l.commitSha())));
         assertEquals(first.getName(), reader.blameAtCommit(1L, first.getName().substring(0, 7), "a.txt", 1000).orElseThrow().headSha());
         assertTrue(reader.blameAtCommit(1L, "0000000000000000000000000000000000000000", "a.txt", 1000).isEmpty());
+        assertTrue(blame.lines().stream().allMatch(l -> l.checkpointTrailer() == null));
+    }
+
+    @Test
+    void blameExposesTheCheckpointTrailerOfSquashedCommits(@TempDir Path tmp) throws Exception {
+        File repoDir = tmp.resolve("data/1").toFile();
+        try (Git git = Git.init().setDirectory(repoDir).setInitialBranch("main").call()) {
+            Files.writeString(repoDir.toPath().resolve("a.txt"), "one\n");
+            git.add().addFilepattern(".").call();
+            // A squash merge: new SHA, same Entire-Checkpoint trailer as the branch commit
+            git.commit().setMessage("Squashed (#1)\n\nEntire-Checkpoint: 01M8E76RA7EPN915FJHD0ZV2JT\n\nCo-authored-by: x <x@x>")
+                    .setAuthor("alice", "a@a").setCommitter("alice", "a@a").call();
+        }
+        GitProperties props = new GitProperties();
+        props.setDataPath(tmp.resolve("data").toString());
+        CheckpointGitReader reader = new CheckpointGitReader(new GitOperationServiceImpl(props));
+
+        CheckpointGitReader.BlameData blame = reader.blame(1L, "main", "a.txt", 1000).orElseThrow();
+        assertEquals("01M8E76RA7EPN915FJHD0ZV2JT", blame.lines().get(0).checkpointTrailer());
     }
 }

@@ -24,6 +24,9 @@ const { conditions, pager, pageSizeOptions } = useSearchPagination(
 
 const { data: rows, refresh } = await repoApi.search(conditions, pager)
 
+// The automatic sync updates "Last Synced"
+onCheckpointsSynced(() => refresh())
+
 const tableData = ref<RepoRowVO[]>([])
 watch(
   () => rows.value?.data,

@@ -253,6 +253,10 @@ export function useCheckpointSearch() {
     syncToUrl()
   }
   if (import.meta.client) init()
+  // New checkpoints from the automatic sync
+  onCheckpointsSynced(() => {
+    if (ready) refresh()
+  })
 
   function resetFilters() {
     startDateStr.value = fallbackStart()

@@ -16,17 +16,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
-import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// Entire CLI 0.13+ "refs" checkpoint backend: refs/entire/checkpoints/<shard>/<ulid>, files at tree root.
@@ -118,17 +116,12 @@ class CheckpointRefsBackendTest {
     }
 
     @Test
-    void trailerPatternMatchesLegacyAndUlidIds() throws Exception {
-        Field f = Class.forName("com.mzfuture.entire.checkpoint.service.impl.CheckpointSyncServiceImpl")
-                .getDeclaredField("TRAILER_PATTERN");
-        f.setAccessible(true);
-        Pattern p = (Pattern) f.get(null);
-        Matcher legacy = p.matcher("msg\n\nEntire-Checkpoint: c14692dbdbc6\n");
-        assertTrue(legacy.find());
-        assertEquals("c14692dbdbc6", legacy.group(1));
-        Matcher ulid = p.matcher("msg\n\nEntire-Checkpoint: " + ULID);
-        assertTrue(ulid.find());
-        assertEquals(ULID, ulid.group(1));
+    void trailerPatternMatchesLegacyAndUlidIds() {
+        assertEquals("c14692dbdbc6", CheckpointTrailer.lastCheckpointId("msg\n\nEntire-Checkpoint: c14692dbdbc6\n"));
+        assertEquals(ULID, CheckpointTrailer.lastCheckpointId("msg\n\nEntire-Checkpoint: " + ULID));
+        assertEquals(ULID, CheckpointTrailer.lastCheckpointId("Entire-Checkpoint: c14692dbdbc6\nEntire-Checkpoint: " + ULID));
+        assertNull(CheckpointTrailer.lastCheckpointId("no trailer"));
+        assertNull(CheckpointTrailer.lastCheckpointId(null));
     }
 
     private static void writeOrphanCheckpoint(Repository repo) throws Exception {

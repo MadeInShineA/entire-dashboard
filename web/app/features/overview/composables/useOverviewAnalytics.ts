@@ -101,6 +101,9 @@ export function useOverviewAnalytics() {
   const error = ref<string | null>(null)
   let seq = 0
 
+  // New checkpoints from the automatic sync
+  onCheckpointsSynced(() => fetchRows())
+
   async function fetchRows() {
     const r = range.value
     const p = previousRange.value

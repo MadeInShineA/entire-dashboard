@@ -223,6 +223,14 @@ watch(() => route.query, async () => {
   }
 })
 
+// New checkpoints from the automatic sync: reload the file list and the open file
+onCheckpointsSynced(async () => {
+  const keep = selectedKey.value
+  await loadFiles()
+  await loadHistory()
+  selectedKey.value = keep
+})
+
 onMounted(async () => {
   readQuery()
   repos.value = await fileHistoryApi.listRepos()

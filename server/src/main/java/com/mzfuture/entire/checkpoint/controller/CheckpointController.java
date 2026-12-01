@@ -6,7 +6,8 @@ import com.mzfuture.entire.checkpoint.dto.response.CheckpointTimeBoundsDTO;
 import com.mzfuture.entire.checkpoint.dto.request.CheckpointSearchParams;
 import com.mzfuture.entire.checkpoint.dto.response.RepoOptionDTO;
 import com.mzfuture.entire.checkpoint.service.CheckpointService;
-import com.mzfuture.entire.checkpoint.service.CheckpointSyncService;
+import com.mzfuture.entire.checkpoint.service.CheckpointSyncCoordinator;
+import com.mzfuture.entire.checkpoint.dto.response.AutoSyncResultDTO;
 import com.mzfuture.entire.common.dto.IdPayload;
 import com.mzfuture.entire.common.dto.PagerPayload;
 import io.swagger.v3.oas.annotations.Operation;
@@ -38,7 +39,7 @@ import java.util.List;
 public class CheckpointController {
 
     private final CheckpointService checkpointService;
-    private final CheckpointSyncService checkpointSyncService;
+    private final CheckpointSyncCoordinator checkpointSyncService;
 
     /// Get single checkpoint by ID
     @GetMapping("/get")
@@ -93,5 +94,15 @@ public class CheckpointController {
     @Operation(summary = "Sync all checkpoints", description = "Immediately sync checkpoints for all repos. Use fullScan=true to full-scan each repo.")
     public void syncAll(@RequestParam(required = false, defaultValue = "false") boolean fullScan) {
         checkpointSyncService.syncAllRepos(fullScan);
+    }
+
+    /// Repositories not synced in the last 2 minutes; called by the web app when the dashboard loads
+    private static final long AUTO_SYNC_MIN_AGE_MS = 2 * 60 * 1000L;
+
+    /// Sync the repositories that were not synced recently (cheap to call on every page load)
+    @PostMapping("/sync/auto")
+    @Operation(summary = "Sync stale repositories", description = "Incrementally syncs the repositories neither synced nor tried in the last 2 minutes, skipping those already syncing. Returns which ones were synced or failed.")
+    public AutoSyncResultDTO syncAuto() {
+        return checkpointSyncService.syncStale(AUTO_SYNC_MIN_AGE_MS);
     }
 }

@@ -54,4 +54,6 @@ public interface CheckpointRepository extends JpaRepository<Checkpoint, Long>, Q
 
     /// Checkpoints of a repo linked to any of the given commit SHAs
     List<Checkpoint> findByRepoIdAndCommitShaIn(Long repoId, java.util.Collection<String> commitShas);
+
+    List<Checkpoint> findByRepoIdAndCheckpointIdIn(Long repoId, java.util.Collection<String> checkpointIds);
 }

@@ -1,7 +1,7 @@
 package com.mzfuture.entire.checkpoint.job;
 
 import com.mzfuture.entire.checkpoint.config.CheckpointSyncProperties;
-import com.mzfuture.entire.checkpoint.service.CheckpointSyncService;
+import com.mzfuture.entire.checkpoint.service.CheckpointSyncCoordinator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -17,10 +17,10 @@ import java.util.concurrent.CompletableFuture;
 public class CheckpointSyncJob {
 
     private final CheckpointSyncProperties syncProperties;
-    private final CheckpointSyncService checkpointSyncService;
+    private final CheckpointSyncCoordinator checkpointSyncService;
 
     public CheckpointSyncJob(CheckpointSyncProperties syncProperties,
-                             CheckpointSyncService checkpointSyncService) {
+                             CheckpointSyncCoordinator checkpointSyncService) {
         this.syncProperties = syncProperties;
         this.checkpointSyncService = checkpointSyncService;
     }

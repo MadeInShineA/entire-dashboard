@@ -62,4 +62,17 @@ export const checkpointApi = {
       method: 'POST',
     })
   },
+
+  /** Sync the repositories not synced in the last 2 minutes (skips those already syncing) */
+  async syncAuto(): Promise<AutoSyncResult> {
+    return $adminApi<AutoSyncResult>('/checkpoint/sync/auto', { method: 'POST' })
+  },
+}
+
+export interface AutoSyncResult {
+  /** Repository ids synced successfully */
+  synced: number[]
+  failed: { repoId: number; repoName: string; message: string }[]
+  /** Synced or tried recently, or already syncing */
+  skipped: number
 }

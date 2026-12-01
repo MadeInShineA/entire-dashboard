@@ -54,6 +54,17 @@ const items: NavigationMenuItem[] = [
   },
 ]
 
+// Sync the repositories when the dashboard loads, and again when the tab comes back after a while
+const autoSync = useAutoSync()
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') autoSync.runIfStale()
+}
+onMounted(() => {
+  autoSync.runIfStale()
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisibilityChange))
+
 // Listen to route changes, auto close sidebar on mobile
 watch(() => route.path, () => {
   if (import.meta.client && window.innerWidth < 1024) {
@@ -94,7 +105,10 @@ watch(() => route.path, () => {
       </template>
 
       <template #footer="{ collapsed }">
-        <AdminUserMenu :collapsed="collapsed" />
+        <div class="flex w-full flex-col gap-1">
+          <AutoSyncStatus :collapsed="collapsed" />
+          <AdminUserMenu :collapsed="collapsed" />
+        </div>
       </template>
     </UDashboardSidebar>
 

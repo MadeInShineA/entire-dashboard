@@ -148,6 +148,26 @@ public class FileHistoryServiceImpl implements FileHistoryService {
                     checkpointByCommit.put(c.getCommitSha(), c);
                 }
             }
+            // Commits whose SHA is not the one recorded for the checkpoint but that carry its
+            // Entire-Checkpoint trailer: squash merges, rebases, cherry-picks
+            Map<String, String> trailerBySha = new HashMap<>();
+            for (CheckpointGitReader.BlameLine bl : blame.lines()) {
+                if (bl.commitSha() != null && bl.checkpointTrailer() != null && !checkpointByCommit.containsKey(bl.commitSha())) {
+                    trailerBySha.put(bl.commitSha(), bl.checkpointTrailer());
+                }
+            }
+            if (!trailerBySha.isEmpty()) {
+                Map<String, Checkpoint> byCheckpointId = new HashMap<>();
+                for (Checkpoint c : checkpointRepository.findByRepoIdAndCheckpointIdIn(repoId, new HashSet<>(trailerBySha.values()))) {
+                    byCheckpointId.put(c.getCheckpointId(), c);
+                }
+                trailerBySha.forEach((sha, id) -> {
+                    Checkpoint c = byCheckpointId.get(id);
+                    if (c != null) {
+                        checkpointByCommit.put(sha, c);
+                    }
+                });
+            }
         }
 
         // For each blamed checkpoint, the session the lines are attributed to:

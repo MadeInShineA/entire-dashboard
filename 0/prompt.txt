@@ -1,0 +1,29 @@
+Can you add a tree page that shows the git  history etc with the different checkpoints and commits etc ? Don't push yet I want to see what it looks like first
+
+---
+
+I can just pnpm run dev and use the server instead of the container
+
+---
+
+How ot run the server ?
+
+---
+
+JUST TELL ME HOW TO FUCKING RUN THE PROJECT LOCALLY
+
+---
+
+Can you add a way to remove the gh-pages branch at will ? Can you get that it's the branch used for the github page directly and add a toggle ?
+
+---
+
+I dont see your changes, also remove the ugly page load time stuff at the page bottom
+
+---
+
+I want the hide gp pages to be as switch not just a button
+
+---
+
+Thanks! please commit tag push

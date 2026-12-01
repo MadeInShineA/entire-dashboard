@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.13.4",
+  "checkpoint_id": "01M8SQNYNRHK2Y44HNM6416H5S",
+  "strategy": "manual-commit",
+  "branch": "main",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "server/src/main/java/com/mzfuture/entire/checkpoint/controller/CommitGraphController.java",
+    "server/src/main/java/com/mzfuture/entire/checkpoint/dto/response/CommitGraphDTO.java",
+    "server/src/main/java/com/mzfuture/entire/checkpoint/git/CheckpointGitReader.java",
+    "server/src/main/java/com/mzfuture/entire/checkpoint/service/CommitGraphService.java",
+    "server/src/main/java/com/mzfuture/entire/checkpoint/service/impl/CommitGraphServiceImpl.java",
+    "server/src/main/java/com/mzfuture/entire/gitsync/adapter/GitPlatformAdapter.java",
+    "server/src/main/java/com/mzfuture/entire/gitsync/adapter/GithubAdapter.java",
+    "web/app/features/commit-graph/api/commit-graph.api.ts",
+    "web/app/features/commit-graph/types/commit-graph.types.ts",
+    "web/app/layouts/admin.vue",
+    "web/app/pages/admin/tree/index.vue",
+    "web/nuxt.config.ts"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 122,
+    "cache_creation_tokens": 119271,
+    "cache_read_tokens": 5716754,
+    "output_tokens": 42358,
+    "api_call_count": 54
+  },
+  "redaction": {
+    "replacements": 111,
+    "layers": {
+      "betterleaks": 58,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 16,
+      "credentialed_uri": 0,
+      "entropy": 47,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

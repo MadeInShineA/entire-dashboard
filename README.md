@@ -146,6 +146,11 @@ Open <http://localhost:8081> and sign in with `admin` / `admin`. To change the c
 `--build` builds the image from the source you cloned. Without it, Compose pulls the published image named in
 `docker-compose.yml`.
 
+The database and the dashboard's copies of your repositories live in two named volumes, `entire-dashboard-mysql`
+and `entire-dashboard-data`, so every clone of this repository shares the same data. `docker compose down` keeps
+them; `docker compose down -v` deletes them. With Podman, `podman volume export entire-dashboard-mysql -o mysql.tar`
+makes a backup.
+
 ## Usage
 
 1. Go to **Repositories**, add a repository with its access token, and sync it. If Entire pushes checkpoints to a
@@ -162,6 +167,23 @@ Entire have been pushed.
 Database migrations run automatically on startup. The migration that adds the Entire CLI 0.13.2 fields also resets
 the sync position, so the next sync re-reads every checkpoint and fills in the new fields. To apply it right away,
 sync each repository from the **Repositories** page.
+
+### From 0.2.10 or earlier: move `./data` into the volumes
+
+Earlier versions stored the data in `./data` inside the clone. To keep it, copy it into the volumes once, with the
+dashboard stopped, from the clone whose data you want:
+
+```bash
+docker compose down
+docker volume create entire-dashboard-mysql
+docker volume create entire-dashboard-data
+docker run --rm --entrypoint sh -v "$PWD/data:/from:ro" -v entire-dashboard-mysql:/mysql \
+  -v entire-dashboard-data:/app docker.io/mysql:8.0 \
+  -c 'cp -a /from/mysql/. /mysql/ && cp -a /from/projects /app/'
+docker compose up -d
+```
+
+Once the dashboard shows your data, `./data` can be deleted (with Podman: `podman unshare rm -rf data`).
 
 ## Local development
 

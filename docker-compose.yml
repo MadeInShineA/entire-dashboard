@@ -14,7 +14,7 @@ services:
     ports:
       - "3381:3306"
     volumes:
-      - ./data/mysql:/var/lib/mysql
+      - mysql-data:/var/lib/mysql
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot123456"]
@@ -26,7 +26,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ghcr.io/madeinshinea/entire-dashboard:0.2.10
+    image: ghcr.io/madeinshinea/entire-dashboard:0.2.11
     container_name: entire-dashboard
     ports:
       - "8081:80"
@@ -41,9 +41,17 @@ services:
       APP_PASSWORD: admin
       JAVA_OPTS: -Xms256m -Xmx512m
     volumes:
-      - ./data:/app/data
+      - app-data:/app/data
       - ./logs:/app/logs
     depends_on:
       mysql:
         condition: service_healthy
     restart: unless-stopped
+
+# Named volumes with fixed names: every clone of the repository uses the same database and repository copies,
+# whatever folder Compose is started from
+volumes:
+  mysql-data:
+    name: entire-dashboard-mysql
+  app-data:
+    name: entire-dashboard-data

@@ -181,6 +181,59 @@ public class CheckpointGitReader {
         return result;
     }
 
+    /// Walk the history of several local branches at once, for drawing a commit graph: newest first, and in
+    /// topological order so a commit always comes after every commit built on it.
+    /// @param branchNames short branch names; unknown ones are skipped
+    /// @param limit maximum number of commits returned
+    /// @return the commits, the head of each branch found, and whether the history was cut at limit
+    public GraphWalk walkGraph(Long repoId, List<String> branchNames, int limit) {
+        GraphWalk empty = new GraphWalk(List.of(), Map.of(), false);
+        File repoDir = new File(gitOperationService.getLocalRepositoryPath(repoId));
+        if (!repoDir.exists() || !new File(repoDir, ".git").exists()) {
+            return empty;
+        }
+        try (Repository repository = openRepository(repoDir);
+             RevWalk walk = new RevWalk(repository)) {
+            Map<String, String> heads = new java.util.LinkedHashMap<>();
+            for (String branch : branchNames) {
+                String refName = branch.startsWith("refs/heads/") ? branch : "refs/heads/" + branch;
+                ObjectId head = resolveBranchToCommit(repository, refName);
+                if (head != null) {
+                    heads.put(Repository.shortenRefName(refName), head.getName());
+                    walk.markStart(walk.parseCommit(head));
+                }
+            }
+            if (heads.isEmpty()) {
+                return empty;
+            }
+            walk.sort(RevSort.TOPO);
+            walk.sort(RevSort.COMMIT_TIME_DESC, true);
+            List<GraphCommit> commits = new ArrayList<>();
+            boolean truncated = false;
+            for (RevCommit c : walk) {
+                if (commits.size() >= limit) {
+                    truncated = true;
+                    break;
+                }
+                List<String> parents = new ArrayList<>(c.getParentCount());
+                for (RevCommit p : c.getParents()) {
+                    parents.add(p.getName());
+                }
+                commits.add(new GraphCommit(c.getName(), parents, c.getFullMessage(), getAuthorName(c), toCommitTimeMs(c)));
+            }
+            return new GraphWalk(commits, heads, truncated);
+        } catch (IOException e) {
+            log.warn("Walk graph failed: repoId={}, branches={}, error={}", repoId, branchNames, e.getMessage());
+            return empty;
+        }
+    }
+
+    /// A commit of a graph walk: its parents in order (first parent first)
+    public record GraphCommit(String commitSha, List<String> parents, String fullMessage, String authorName, long commitTime) {}
+
+    /// Commits of a graph walk, newest first; branch name -> head SHA; whether the walk stopped at its limit
+    public record GraphWalk(List<GraphCommit> commits, Map<String, String> heads, boolean truncated) {}
+
     /// Convert RevCommit.getCommitTime() (seconds) to ms; fallback to current time if invalid.
     private static long toCommitTimeMs(RevCommit c) {
         int sec = c.getCommitTime();

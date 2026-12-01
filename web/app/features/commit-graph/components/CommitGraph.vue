@@ -1,0 +1,157 @@
+<script setup lang="ts">
+/**
+ * Commit history drawn as a graph: one row per commit, its lanes on the left, its message, branch heads
+ * and AI checkpoints on the right. Commits with a checkpoint get the agent's symbol as their node.
+ */
+import AgentBadge from '~/features/overview/components/AgentBadge.vue'
+import { useAgentColors } from '~/features/overview/composables/useAgentColors'
+import { formatDate, formatTokenCount } from '~/shared/utils/format'
+import type { CheckpointDTO } from '~/features/checkpoint/types/checkpoint.types'
+import type { GraphCommit } from '../types/commit-graph.types'
+import { layoutGraph, type GraphEdge } from '../utils/graph-layout'
+
+const props = defineProps<{
+  commits: GraphCommit[]
+  defaultBranch?: string | null
+  /** Fade commits without a checkpoint so the AI ones stand out */
+  dimPlain?: boolean
+}>()
+
+const emit = defineEmits<{ open: [checkpoint: CheckpointDTO] }>()
+
+const { getAgentColor, agentSymbolSvg } = useAgentColors()
+
+const ROW = 34
+const LANE = 16
+const PAD = 10
+
+const layout = computed(() => layoutGraph(props.commits))
+const graphWidth = computed(() => PAD * 2 + Math.max(1, layout.value.laneCount) * LANE)
+const height = computed(() => layout.value.rows.length * ROW)
+
+const LANE_COLORS = 8
+const laneColor = (i: number) => `var(--session-${(i % LANE_COLORS) + 1})`
+const x = (col: number) => PAD + col * LANE + LANE / 2
+
+function edgePath(e: GraphEdge, row: number): string {
+  const top = row * ROW
+  const y1 = e.from === 'top' ? top : top + ROW / 2
+  const y2 = e.to === 'node' ? top + ROW / 2 : top + ROW
+  const x1 = x(e.fromCol)
+  const x2 = x(e.toCol)
+  if (x1 === x2) return `M${x1} ${y1}V${y2}`
+  const m = (y1 + y2) / 2
+  return `M${x1} ${y1}C${x1} ${m} ${x2} ${m} ${x2} ${y2}`
+}
+
+const hovered = ref<string | null>(null)
+
+const firstAgent = (c: GraphCommit) => c.checkpoints.find((cp) => cp.agent)?.agent ?? null
+const totalTokens = (c: GraphCommit) => c.checkpoints.reduce((s, cp) => s + (cp.tokenUsage ?? 0), 0)
+
+function onRowClick(c: GraphCommit) {
+  if (c.checkpoints.length) emit('open', c.checkpoints[0]!)
+}
+
+function tooltip(c: GraphCommit) {
+  return [c.subject, c.body, '', `${c.sha}`, `${c.authorName ?? ''} · ${formatDate(new Date(c.commitTime), 'YYYY-MM-DD HH:mm')}`]
+    .filter((s) => s != null)
+    .join('\n')
+}
+</script>
+
+<template>
+  <div class="relative overflow-x-auto">
+    <div class="relative min-w-[40rem]" :style="{ height: `${height}px` }">
+      <!-- Lanes and nodes -->
+      <svg
+        class="absolute left-0 top-0 z-10 pointer-events-none"
+        :width="graphWidth"
+        :height="height"
+        aria-hidden="true"
+      >
+        <g fill="none" stroke-width="2" stroke-linecap="round">
+          <template v-for="(row, r) in layout.rows" :key="row.commit.sha">
+            <path
+              v-for="(e, k) in row.edges"
+              :key="k"
+              :d="edgePath(e, r)"
+              :stroke="laneColor(e.color)"
+            />
+          </template>
+        </g>
+        <template v-for="(row, r) in layout.rows" :key="`n-${row.commit.sha}`">
+          <g v-if="row.commit.checkpoints.length" :transform="`translate(${x(row.col)} ${r * ROW + ROW / 2})`">
+            <circle r="8" class="fill-[var(--ui-bg)]" :stroke="getAgentColor(firstAgent(row.commit))" stroke-width="2" />
+            <path :d="agentSymbolSvg(firstAgent(row.commit))" :fill="getAgentColor(firstAgent(row.commit))" transform="translate(-4.5 -4.5) scale(0.75)" />
+          </g>
+          <circle
+            v-else
+            :cx="x(row.col)"
+            :cy="r * ROW + ROW / 2"
+            :r="row.commit.parents.length > 1 ? 3 : 4"
+            class="fill-[var(--ui-bg)]"
+            :stroke="laneColor(row.color)"
+            stroke-width="2"
+          />
+        </template>
+      </svg>
+
+      <!-- Rows -->
+      <div
+        v-for="row in layout.rows"
+        :key="`r-${row.commit.sha}`"
+        class="flex items-center gap-3 pr-2 border-b border-default/40 text-sm transition-opacity"
+        :class="[
+          row.commit.checkpoints.length ? 'cursor-pointer hover:bg-elevated/70' : 'hover:bg-elevated/40',
+          dimPlain && !row.commit.checkpoints.length && hovered !== row.commit.sha ? 'opacity-45' : '',
+        ]"
+        :style="{ height: `${ROW}px`, paddingLeft: `${graphWidth}px` }"
+        :title="tooltip(row.commit)"
+        @mouseenter="hovered = row.commit.sha"
+        @mouseleave="hovered = null"
+        @click="onRowClick(row.commit)"
+      >
+        <div class="flex items-center gap-1.5 min-w-0 flex-1">
+          <UBadge
+            v-for="branch in row.commit.refs"
+            :key="branch"
+            :color="branch === defaultBranch ? 'primary' : 'neutral'"
+            variant="subtle"
+            size="sm"
+            icon="i-lucide-git-branch"
+            class="shrink-0 font-mono"
+          >
+            {{ branch }}
+          </UBadge>
+          <span
+            class="truncate"
+            :class="row.commit.checkpoints.length ? 'text-highlighted font-medium' : 'text-default'"
+          >{{ row.commit.subject || '(no message)' }}</span>
+        </div>
+
+        <div v-if="row.commit.checkpoints.length" class="flex items-center gap-2 shrink-0">
+          <AgentBadge :agent="firstAgent(row.commit)" />
+          <span v-if="row.commit.checkpoints.length > 1" class="text-xs text-muted">+{{ row.commit.checkpoints.length - 1 }}</span>
+          <span v-if="totalTokens(row.commit)" class="hidden md:inline text-xs text-muted tabular-nums">
+            {{ formatTokenCount(totalTokens(row.commit)) }} tok
+          </span>
+        </div>
+
+        <span class="hidden lg:block w-32 shrink-0 truncate text-xs text-muted">{{ row.commit.authorName }}</span>
+        <span class="hidden sm:block w-28 shrink-0 text-xs text-muted tabular-nums">
+          {{ formatDate(new Date(row.commit.commitTime), 'YYYY-MM-DD HH:mm') }}
+        </span>
+        <a
+          v-if="row.commit.commitUrl"
+          :href="row.commit.commitUrl"
+          target="_blank"
+          rel="noopener"
+          class="w-16 shrink-0 font-mono text-xs text-muted hover:text-primary hover:underline"
+          @click.stop
+        >{{ row.commit.sha.slice(0, 7) }}</a>
+        <span v-else class="w-16 shrink-0 font-mono text-xs text-muted">{{ row.commit.sha.slice(0, 7) }}</span>
+      </div>
+    </div>
+  </div>
+</template>

@@ -2,7 +2,7 @@
 export default defineNuxtConfig({
     compatibilityDate: '2026-03-07',
     ssr: false,
-    devtools: {enabled: true},
+    devtools: {enabled: false},
     css: [
         '~/assets/css/main.css',
         '~/assets/css/markdown.css',

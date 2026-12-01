@@ -33,4 +33,14 @@ public interface GitPlatformAdapter {
     default boolean validateToken(String webUrl, String accessToken) {
         return true;
     }
+
+    /// Branch the platform publishes a static site from (GitHub Pages "deploy from a branch"), when the
+    /// platform can tell. A site built by a CI workflow has no such branch.
+    ///
+    /// @param webUrl repository URL
+    /// @param accessToken access token, may be null for public repositories
+    /// @return the branch; empty when there is none or the platform cannot tell
+    default java.util.Optional<String> findPagesBranch(String webUrl, String accessToken) {
+        return java.util.Optional.empty();
+    }
 }

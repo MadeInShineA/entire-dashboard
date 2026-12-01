@@ -42,6 +42,17 @@ const items: NavigationMenuItem[] = [
     },
   },
   {
+    label: 'Tree',
+    icon: 'i-lucide-git-fork',
+    to: '/admin/tree',
+    exact: false,
+    onSelect: () => {
+      if (import.meta.client && window.innerWidth < 1024) {
+        open.value = false
+      }
+    },
+  },
+  {
     label: 'Files',
     icon: 'i-lucide-file-search',
     to: '/admin/files',

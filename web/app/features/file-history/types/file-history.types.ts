@@ -38,6 +38,11 @@ export interface FileLine {
   checkpointId: number | null
   /** Session.id (DB) the line is attributed to */
   sessionId: number | null
+  /**
+   * Other Checkpoint.id (DB) on the same commit that touched the file and may have written the line
+   * (squashed or regrouped commits, a squash merge); empty when the commit has one checkpoint
+   */
+  sharedCheckpointIds?: number[]
 }
 
 export interface FileHistory {

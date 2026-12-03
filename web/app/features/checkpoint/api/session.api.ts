@@ -23,9 +23,12 @@ export const sessionApi = {
     })
   },
 
-  /** Backend-normalized transcript (OpenCode JSON, Cursor NDJSON, etc.) */
-  getNormalizedTranscript(sessionId: number): Promise<ParsedTranscript> {
-    return $adminApi<ParsedTranscript>(`/session/transcript/normalized?sessionId=${sessionId}`, {
+  /**
+   * Backend-normalized transcript (OpenCode JSON, Cursor NDJSON, etc.). Entire stores the whole session so far in
+   * every checkpoint: by default only this checkpoint's part is returned, fullSession returns all of it.
+   */
+  getNormalizedTranscript(sessionId: number, fullSession = false): Promise<ParsedTranscript> {
+    return $adminApi<ParsedTranscript>(`/session/transcript/normalized?sessionId=${sessionId}&fullSession=${fullSession}`, {
       method: 'GET',
     })
   },

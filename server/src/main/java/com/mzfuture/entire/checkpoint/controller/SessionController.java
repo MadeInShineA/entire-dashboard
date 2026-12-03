@@ -58,8 +58,10 @@ public class SessionController {
     @Operation(summary = "Get normalized transcript", description = "Returns stable JSON for UI (OpenCode JSON, Cursor NDJSON, or unknown with warnings). Raw file unchanged; use /content?file=transcript for original text.")
     public ResponseEntity<NormalizedTranscriptDTO> normalizedTranscript(
             @Parameter(description = "Session ID")
-            @RequestParam Long sessionId) {
-        return sessionService.getNormalizedTranscript(sessionId)
+            @RequestParam Long sessionId,
+            @Parameter(description = "true: the whole session so far; false (default): only this checkpoint's part. Entire stores the whole session in every checkpoint")
+            @RequestParam(defaultValue = "false") boolean fullSession) {
+        return sessionService.getNormalizedTranscript(sessionId, fullSession)
                 .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
     }

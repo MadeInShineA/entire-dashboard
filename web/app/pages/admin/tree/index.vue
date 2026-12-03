@@ -4,7 +4,7 @@ import CommitGraph from '~/features/commit-graph/components/CommitGraph.vue'
 import { commitGraphApi } from '~/features/commit-graph/api/commit-graph.api'
 import { fileHistoryApi } from '~/features/file-history/api/file-history.api'
 import type { CheckpointDTO } from '~/features/checkpoint/types/checkpoint.types'
-import type { CommitGraph as CommitGraphData } from '~/features/commit-graph/types/commit-graph.types'
+import type { CommitGraph as CommitGraphData, GraphCommit } from '~/features/commit-graph/types/commit-graph.types'
 import type { RepoDTO } from '~/features/repository/types/repoDTO'
 
 definePageMeta({
@@ -44,6 +44,7 @@ const error = ref<string | null>(null)
 
 const detailOpen = ref(false)
 const detailCheckpoint = ref<CheckpointDTO | null>(null)
+const detailCommit = ref<GraphCommit | null>(null)
 
 const repoItems = computed(() => repos.value.map((r) => ({ label: r.name, value: r.id })))
 const branchItems = computed(() =>
@@ -119,8 +120,10 @@ function loadMore() {
   load()
 }
 
-function openCheckpoint(cp: CheckpointDTO) {
-  detailCheckpoint.value = cp
+/** Open a commit's checkpoints: the first one, with all of them listed when there are several */
+function openCommit(commit: GraphCommit) {
+  detailCommit.value = commit
+  detailCheckpoint.value = commit.checkpoints[0] ?? null
   detailOpen.value = true
 }
 
@@ -204,12 +207,12 @@ onMounted(async () => {
               :commits="graph.commits"
               :default-branch="graph.defaultBranch"
               :dim-plain="dimPlain"
-              @open="openCheckpoint"
+              @open="openCommit"
             />
           </div>
           <div class="flex items-center justify-between gap-3 text-xs text-muted">
             <span>
-              Nodes with an agent symbol are commits linked to an AI checkpoint: click the row to open its sessions.
+              Nodes with an agent symbol are commits linked to an AI checkpoint: click the row to open its checkpoints and sessions.
               Hover a row for the full message.
             </span>
             <UButton
@@ -226,7 +229,13 @@ onMounted(async () => {
         </template>
       </div>
 
-      <CheckpointDetailSlideover v-model:open="detailOpen" :checkpoint="detailCheckpoint" />
+      <CheckpointDetailSlideover
+        v-model:open="detailOpen"
+        :checkpoint="detailCheckpoint"
+        :commit-checkpoints="detailCommit?.checkpoints"
+        :commit-shares="detailCommit?.checkpointShares"
+        :commit-sha="detailCommit?.sha"
+      />
     </template>
   </UDashboardPanel>
 </template>

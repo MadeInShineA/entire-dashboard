@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /// Enriches a `NormalizedTranscriptDTO` with real `before` / `after` file content pulled
 /// from git. Required because most agent transcripts (Claude Code, Cursor, Droid, ...)
@@ -34,13 +35,21 @@ public class TranscriptGitDiffer {
         this.gitReader = gitReader;
     }
 
-    public void enrich(NormalizedTranscriptDTO dto, Long repoId, String commitSha) {
-        if (dto == null || repoId == null || commitSha == null || commitSha.isEmpty()) return;
+    /// @param commitShas the checkpoint's commits on its branch, oldest first. A checkpoint's work can be split over
+    ///                   several commits, so each file is compared across the commits that changed it: before the
+    ///                   first of them, after the last. A file none of them changed is compared across the last one.
+    public void enrich(NormalizedTranscriptDTO dto, Long repoId, List<String> commitShas) {
+        if (dto == null || repoId == null || commitShas == null || commitShas.isEmpty()) return;
         List<TranscriptFileChangeSummaryDTO> fileChanges = dto.getFileChanges();
         List<TranscriptMessageViewDTO> messages = dto.getMessages();
         if (fileChanges == null || fileChanges.isEmpty() || messages == null || messages.isEmpty()) return;
 
-        String parentSha = gitReader.getParentCommitSha(repoId, commitSha).orElse(null);
+        Map<String, Set<String>> changedBySha = new HashMap<>();
+        if (commitShas.size() > 1) {
+            for (String sha : commitShas) {
+                changedBySha.put(sha, gitReader.getChangedPaths(repoId, sha));
+            }
+        }
         String projectRoot = dto.getProjectRoot();
 
         for (TranscriptFileChangeSummaryDTO fc : fileChanges) {
@@ -51,6 +60,12 @@ public class TranscriptGitDiffer {
             String gitRelPath = resolveGitPath(messages, treePath, projectRoot);
             if (gitRelPath == null) continue;
 
+            List<String> changing = commitShas.stream()
+                    .filter(sha -> changedBySha.getOrDefault(sha, Set.of()).contains(gitRelPath))
+                    .toList();
+            String commitSha = changing.isEmpty() ? commitShas.get(commitShas.size() - 1) : changing.get(changing.size() - 1);
+            String firstSha = changing.isEmpty() ? commitSha : changing.get(0);
+            String parentSha = gitReader.getParentCommitSha(repoId, firstSha).orElse(null);
             Optional<String> afterOpt = gitReader.getFileContent(repoId, commitSha, gitRelPath);
             if (afterOpt.isEmpty()) {
                 log.debug("Skipping diff for {}: not present in commit {}", treePath, commitSha);

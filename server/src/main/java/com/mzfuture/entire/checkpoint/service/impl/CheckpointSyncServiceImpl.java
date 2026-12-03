@@ -3,19 +3,23 @@ package com.mzfuture.entire.checkpoint.service.impl;
 import cn.hutool.core.util.StrUtil;
 import com.mzfuture.entire.checkpoint.config.CheckpointSyncProperties;
 import com.mzfuture.entire.checkpoint.entity.Checkpoint;
+import com.mzfuture.entire.checkpoint.entity.CheckpointCommit;
 import com.mzfuture.entire.checkpoint.entity.CheckpointSyncState;
 import com.mzfuture.entire.checkpoint.git.CheckpointBranchChooser;
 import com.mzfuture.entire.checkpoint.git.CheckpointGitReader;
 import com.mzfuture.entire.checkpoint.git.CheckpointTrailer;
+import com.mzfuture.entire.checkpoint.git.CommitLineSplitter;
 import com.mzfuture.entire.checkpoint.entity.Session;
 import com.mzfuture.entire.checkpoint.parser.CheckpointMetadataParser;
 import com.mzfuture.entire.checkpoint.parser.CheckpointParseResult;
 import com.mzfuture.entire.checkpoint.parser.SessionMetadataParser;
 import com.mzfuture.entire.checkpoint.parser.SessionParseResult;
+import com.mzfuture.entire.checkpoint.repository.CheckpointCommitRepository;
 import com.mzfuture.entire.checkpoint.repository.CheckpointRepository;
 import com.mzfuture.entire.checkpoint.repository.CheckpointSyncStateRepository;
 import com.mzfuture.entire.checkpoint.repository.SessionRepository;
 import com.mzfuture.entire.checkpoint.service.CheckpointSyncService;
+import com.mzfuture.entire.checkpoint.service.SessionService;
 import com.mzfuture.entire.common.exception.AppException;
 import com.mzfuture.entire.common.exception.Errors;
 import com.mzfuture.entire.common.util.SecretMasker;
@@ -29,10 +33,13 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -41,32 +48,39 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
     private final RepoRepository repoRepository;
     private final CheckpointSyncStateRepository syncStateRepository;
     private final CheckpointRepository checkpointRepository;
+    private final CheckpointCommitRepository checkpointCommitRepository;
     private final SessionRepository sessionRepository;
     private final GitSyncService gitSyncService;
     private final CheckpointGitReader gitReader;
     private final CheckpointMetadataParser metadataParser;
     private final SessionMetadataParser sessionMetadataParser;
     private final CheckpointSyncProperties syncProperties;
+    private final SessionService sessionService;
+    private final com.fasterxml.jackson.databind.ObjectMapper objectMapper = new com.fasterxml.jackson.databind.ObjectMapper();
 
     public CheckpointSyncServiceImpl(
             RepoRepository repoRepository,
             CheckpointSyncStateRepository syncStateRepository,
             CheckpointRepository checkpointRepository,
+            CheckpointCommitRepository checkpointCommitRepository,
             SessionRepository sessionRepository,
             GitSyncService gitSyncService,
             CheckpointGitReader gitReader,
             CheckpointMetadataParser metadataParser,
             SessionMetadataParser sessionMetadataParser,
-            CheckpointSyncProperties syncProperties) {
+            CheckpointSyncProperties syncProperties,
+            SessionService sessionService) {
         this.repoRepository = repoRepository;
         this.syncStateRepository = syncStateRepository;
         this.checkpointRepository = checkpointRepository;
+        this.checkpointCommitRepository = checkpointCommitRepository;
         this.sessionRepository = sessionRepository;
         this.gitSyncService = gitSyncService;
         this.gitReader = gitReader;
         this.metadataParser = metadataParser;
         this.sessionMetadataParser = sessionMetadataParser;
         this.syncProperties = syncProperties;
+        this.sessionService = sessionService;
     }
 
     @Override
@@ -153,21 +167,24 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         }
         Collections.reverse(allCommits);
 
-        // Commits a checkpoint lists under linked_commits: a reset or squash can leave them without a trailer
-        Map<String, String> linkedCheckpointBySha = new HashMap<>();
-        checkpointRefs.forEach((id, refSha) -> gitReader.getFileContent(repoId, refSha, "metadata.json")
-                .ifPresent(json -> metadataParser.parseLinkedCommitShas(json)
-                        .forEach(sha -> linkedCheckpointBySha.putIfAbsent(sha, id))));
+        // Metadata of every checkpoint, read once: linked_commits, files_touched and the checkpoint itself
+        Map<String, String> metadataById = new HashMap<>();
+        checkpointRefs.forEach((id, refSha) -> CheckpointGitReader.locateCheckpoint(id, checkpointRefs)
+                .flatMap(loc -> gitReader.getFileContent(repoId, loc.revision(), loc.basePath() + "metadata.json"))
+                .ifPresent(json -> metadataById.put(id, json)));
 
-        // Group the commits by checkpoint: one checkpoint can be on several commits (rebase, cherry-pick) and a
-        // commit on several branches, but it is stored once, so its commit and branch are chosen below
+        // Commits a checkpoint lists under linked_commits: a reset or squash can leave them without a trailer
+        Map<String, Set<String>> linkedIdsBySha = new HashMap<>();
+        metadataById.forEach((id, json) -> metadataParser.parseLinkedCommitShas(json)
+                .forEach(sha -> linkedIdsBySha.computeIfAbsent(sha, k -> new LinkedHashSet<>()).add(id)));
+        CheckpointLinks links = new CheckpointLinks(linkedIdsBySha, metadataById.keySet());
+
+        // Group the commits by checkpoint. A commit can carry several checkpoints (squashed or regrouped commits,
+        // squash merges) and a checkpoint can be on several commits (its work split over several commits, or
+        // copied by a rebase or cherry-pick, possibly on several branches). It is stored once, on one branch.
         Map<String, Map<String, CheckpointGitReader.CommitInfo>> commitsByCheckpoint = new LinkedHashMap<>();
         for (CheckpointGitReader.CommitInfo commit : allCommits) {
-            String checkpointId = parseTrailer(commit.fullMessage());
-            if (checkpointId == null) {
-                checkpointId = linkedCheckpointBySha.get(commit.commitSha());
-            }
-            if (checkpointId != null) {
+            for (String checkpointId : links.idsOf(commit)) {
                 commitsByCheckpoint.computeIfAbsent(checkpointId, k -> new LinkedHashMap<>())
                         .putIfAbsent(commit.commitSha(), commit);
             }
@@ -175,49 +192,85 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
 
         // Distance of every commit from each branch tip, computed once and only if a checkpoint needs it
         Map<String, Map<String, Integer>> distancesByBranch = new LinkedHashMap<>();
+        // Per-file line stats of each commit, read once even when it carries several checkpoints
+        Map<String, Map<String, CheckpointGitReader.LineStats>> fileStatsBySha = new HashMap<>();
+        List<Long> syncedSessionIds = new ArrayList<>();
+        // Links of each checkpoint stored in this pass; their line shares are worked out once every session is saved
+        Map<Checkpoint, List<LinkDraft>> drafts = new LinkedHashMap<>();
         for (Map.Entry<String, Map<String, CheckpointGitReader.CommitInfo>> entry : commitsByCheckpoint.entrySet()) {
             String checkpointId = entry.getKey();
             Map<String, CheckpointGitReader.CommitInfo> commits = entry.getValue();
             Optional<CheckpointGitReader.CheckpointLocation> locOpt =
                     CheckpointGitReader.locateCheckpoint(checkpointId, checkpointRefs);
-            if (locOpt.isEmpty()) {
-                log.debug("Checkpoint storage not found: repoId={}, checkpointId={}", repoId, checkpointId);
+            String metaJson = metadataById.get(checkpointId);
+            if (locOpt.isEmpty() || metaJson == null) {
+                log.debug("Checkpoint metadata not found: repoId={}, checkpointId={}", repoId, checkpointId);
                 continue;
             }
             String checkpointRevision = locOpt.get().revision();
-            String path = locOpt.get().basePath() + "metadata.json";
-            Optional<String> metaOpt = gitReader.getFileContent(repoId, checkpointRevision, path);
-            if (metaOpt.isEmpty()) {
-                log.debug("Checkpoint metadata not found: repoId={}, checkpointId={}, path={}", repoId, checkpointId, path);
-                continue;
-            }
-            String metaJson = metaOpt.get();
             CheckpointParseResult parsed = metadataParser.parseCheckpointMetadata(metaJson);
             if (parsed == null || parsed.getCheckpointId() == null) {
                 continue;
             }
 
-            // The commit stored by an earlier sync competes too: an incremental walk only sees new commits
-            checkpointRepository.findByRepoIdAndCheckpointId(repoId, parsed.getCheckpointId())
-                    .filter(existing -> existing.getCommitSha() != null && !commits.containsKey(existing.getCommitSha()))
-                    .ifPresent(existing -> commits.put(existing.getCommitSha(), new CheckpointGitReader.CommitInfo(
-                            existing.getCommitSha(), existing.getCommitMessage(), existing.getCommitAuthorName(),
-                            existing.getCommitTime() != null ? existing.getCommitTime() : 0L)));
+            // The commits stored by earlier syncs compete too: an incremental walk only sees new commits
+            Optional<Checkpoint> existing = checkpointRepository.findByRepoIdAndCheckpointId(repoId, parsed.getCheckpointId());
+            if (existing.isPresent()) {
+                Set<String> known = new LinkedHashSet<>();
+                if (existing.get().getCommitSha() != null) {
+                    known.add(existing.get().getCommitSha());
+                }
+                checkpointCommitRepository.findByCheckpointId(existing.get().getId())
+                        .forEach(link -> known.add(link.getCommitSha()));
+                known.stream()
+                        .filter(sha -> !commits.containsKey(sha))
+                        .forEach(sha -> gitReader.getCommitInfo(repoId, sha).ifPresent(c -> commits.put(c.commitSha(), c)));
+            }
             if (distancesByBranch.isEmpty()) {
                 contentBranches.forEach(b -> distancesByBranch.put(b, gitReader.commitDistancesFromTip(repoId, b)));
             }
+            // Commits no branch contains any more (rewritten history, deleted branch) are dropped
+            Map<String, CheckpointGitReader.CommitInfo> reachable = new LinkedHashMap<>();
+            commits.forEach((sha, c) -> {
+                if (distancesByBranch.values().stream().anyMatch(d -> d.containsKey(sha))) {
+                    reachable.put(sha, c);
+                }
+            });
+            if (reachable.isEmpty()) {
+                // Should not happen: the walked commits are reachable. Keep what was found rather than nothing.
+                reachable.putAll(commits);
+            }
+
             Optional<CheckpointBranchChooser.Choice> choice =
-                    CheckpointBranchChooser.choose(commits.keySet(), distancesByBranch, defaultBranch);
+                    CheckpointBranchChooser.choose(reachable.keySet(), distancesByBranch, defaultBranch);
             CheckpointGitReader.CommitInfo commit;
+            Set<String> onBranch;
             if (choice.isPresent()) {
-                commit = commits.get(choice.get().commitSha());
+                commit = reachable.get(choice.get().commitSha());
                 parsed.setBranch(choice.get().branch());
+                Map<String, Integer> branchDistances = distancesByBranch.getOrDefault(choice.get().branch(), Map.of());
+                onBranch = new HashSet<>();
+                reachable.keySet().stream().filter(branchDistances::containsKey).forEach(onBranch::add);
             } else {
                 // No branch contains any of the commits (should not happen: they were just walked)
-                commit = commits.values().iterator().next();
+                commit = reachable.values().iterator().next();
                 if (StrUtil.isBlank(parsed.getBranch())) {
                     parsed.setBranch(commitBranch.get(commit.commitSha()));
                 }
+                onBranch = new HashSet<>(reachable.keySet());
+            }
+
+            // The commits it is linked to; each one's share of lines is set below, once all sessions are known
+            List<LinkDraft> linkDrafts = new ArrayList<>();
+            for (CheckpointGitReader.CommitInfo c : reachable.values()) {
+                List<String> sharers = links.idsOf(c);
+                CheckpointCommit link = new CheckpointCommit();
+                link.setRepoId(repoId);
+                link.setCommitSha(c.commitSha());
+                link.setCommitTime(c.commitTime());
+                link.setOnBranch(onBranch.contains(c.commitSha()));
+                link.setCheckpointCount(Math.max(1, sharers.size()));
+                linkDrafts.add(new LinkDraft(link, sharers));
             }
 
             String lastSessionPath = metadataParser.getLastSessionMetadataPath(metaJson);
@@ -225,9 +278,61 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
                 Optional<String> sessionMeta = gitReader.getFileContent(repoId, checkpointRevision, lastSessionPath);
                 parsed.setAgent(sessionMeta.map(metadataParser::parseSessionAgent).orElse(null));
             }
-            CheckpointGitReader.LineStats lineStats = gitReader.getCommitLineStats(repoId, commit.commitSha()).orElse(null);
-            Checkpoint savedCheckpoint = upsertCheckpoint(repoId, commit.commitSha(), commit.fullMessage(), commit.authorName(), commit.commitTime(), parsed, lineStats);
-            upsertSessionsForCheckpoint(repoId, checkpointRevision, metaJson, savedCheckpoint.getId());
+            Checkpoint savedCheckpoint = upsertCheckpoint(repoId, commit.commitSha(), commit.fullMessage(), commit.authorName(), commit.commitTime(), parsed, null);
+            linkDrafts.forEach(d -> d.link().setCheckpointId(savedCheckpoint.getId()));
+            drafts.put(savedCheckpoint, linkDrafts);
+            syncedSessionIds.addAll(upsertSessionsForCheckpoint(repoId, checkpointRevision, metaJson, savedCheckpoint.getId()));
+        }
+
+        // Each session's own part of the conversation (Entire stores the whole session in every checkpoint):
+        // - label it with the prompt that part opens with; prompt.txt's last prompt can be a bare answer ("1",
+        //   "yes"), its first can date back to earlier checkpoints of the session;
+        // - add the files that part edited to files_touched, which Entire leaves incomplete (empty for some
+        //   checkpoints): line shares and the Files page rely on it.
+        for (Long sessionId : syncedSessionIds) {
+            sessionService.ownPart(sessionId).ifPresent(part -> sessionRepository.findById(sessionId).ifPresent(s -> {
+                if (part.promptPreview() != null) {
+                    s.setPromptPreview(part.promptPreview());
+                }
+                Set<String> files = new LinkedHashSet<>(sessionFiles(s));
+                if (files.addAll(part.editedFiles())) {
+                    try {
+                        s.setFilesTouchedJson(objectMapper.writeValueAsString(files));
+                        s.setFilesTouchedCount(files.size());
+                    } catch (Exception e) {
+                        log.debug("files_touched update failed for session {}: {}", sessionId, e.getMessage());
+                    }
+                }
+                sessionRepository.save(s);
+            }));
+        }
+
+        // Each checkpoint's share of each commit's lines; its totals count the commits on its branch only
+        Map<String, Set<String>> touchedById = new HashMap<>();
+        java.util.function.Function<String, Set<String>> touchedOf = id -> touchedById.computeIfAbsent(id,
+                k -> filesTouchedBy(repoId, k, metadataById.get(k)));
+        for (Map.Entry<Checkpoint, List<LinkDraft>> e : drafts.entrySet()) {
+            Checkpoint checkpoint = e.getKey();
+            int additions = 0;
+            int deletions = 0;
+            boolean anyStats = false;
+            for (LinkDraft d : e.getValue()) {
+                CheckpointCommit link = d.link();
+                CheckpointGitReader.LineStats share = shareOf(repoId, link.getCommitSha(), checkpoint.getCheckpointId(),
+                        d.sharers(), fileStatsBySha, touchedOf);
+                link.setAdditions(share != null ? share.additions() : null);
+                link.setDeletions(share != null ? share.deletions() : null);
+                if (share != null && Boolean.TRUE.equals(link.getOnBranch())) {
+                    additions += share.additions();
+                    deletions += share.deletions();
+                    anyStats = true;
+                }
+            }
+            checkpoint.setAdditions(anyStats ? additions : null);
+            checkpoint.setDeletions(anyStats ? deletions : null);
+            checkpointRepository.save(checkpoint);
+            checkpointCommitRepository.deleteByCheckpointId(checkpoint.getId());
+            checkpointCommitRepository.saveAll(e.getValue().stream().map(LinkDraft::link).toList());
         }
 
         // Consistency: update state by branch only after all success (within transaction, any step failure rolls back entirely)
@@ -268,8 +373,61 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         return Errors.INTERNAL_ERROR.toException("{}", message);
     }
 
-    private String parseTrailer(String fullMessage) {
-        return CheckpointTrailer.lastCheckpointId(fullMessage);
+    /// Which checkpoints each commit carries: its Entire-Checkpoint trailers, then the checkpoints listing it under
+    /// linked_commits. Only checkpoints whose data was fetched count: a trailer naming a checkpoint that was never
+    /// pushed has nothing to show, and must not take a share of the commit's lines.
+    private record CheckpointLinks(Map<String, Set<String>> linkedIdsBySha, Set<String> knownIds) {
+
+        List<String> idsOf(CheckpointGitReader.CommitInfo commit) {
+            Set<String> ids = new LinkedHashSet<>(CheckpointTrailer.checkpointIds(commit.fullMessage()));
+            ids.addAll(linkedIdsBySha.getOrDefault(commit.commitSha(), Set.of()));
+            ids.retainAll(knownIds);
+            return List.copyOf(ids);
+        }
+    }
+
+    /// A commit link of a checkpoint, before its share of lines is known: sharers are the commit's checkpoints
+    private record LinkDraft(CheckpointCommit link, List<String> sharers) {}
+
+    /// Files a checkpoint touched: its metadata's files_touched plus its sessions' (which sync completes with the
+    /// files their part of the conversation edited)
+    private Set<String> filesTouchedBy(Long repoId, String checkpointId, String metadataJson) {
+        Set<String> files = new HashSet<>(metadataJson != null ? metadataParser.parseFilesTouched(metadataJson) : List.of());
+        checkpointRepository.findByRepoIdAndCheckpointId(repoId, checkpointId).ifPresent(c ->
+                sessionRepository.findByCheckpointIdOrderBySessionIndexAsc(c.getId()).forEach(s -> files.addAll(sessionFiles(s))));
+        return files;
+    }
+
+    /// A session's files_touched list
+    private List<String> sessionFiles(Session s) {
+        String json = s.getFilesTouchedJson();
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(json, new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    /// A checkpoint's share of a commit's changed lines (see CommitLineSplitter), or null if the commit cannot be read
+    private CheckpointGitReader.LineStats shareOf(Long repoId, String commitSha, String checkpointId, List<String> sharers,
+                                                 Map<String, Map<String, CheckpointGitReader.LineStats>> fileStatsBySha,
+                                                 java.util.function.Function<String, Set<String>> touchedOf) {
+        Map<String, CheckpointGitReader.LineStats> fileStats = fileStatsBySha.computeIfAbsent(commitSha,
+                sha -> gitReader.getCommitFileLineStats(repoId, sha).orElse(null));
+        if (fileStats == null) {
+            return null;
+        }
+        if (sharers.size() <= 1) {
+            return CommitLineSplitter.split(fileStats, List.of(checkpointId), Map.of()).get(checkpointId);
+        }
+        Map<String, Set<String>> touched = new HashMap<>();
+        for (String id : sharers) {
+            touched.put(id, touchedOf.apply(id));
+        }
+        return CommitLineSplitter.split(fileStats, sharers, touched).get(checkpointId);
     }
 
     private String getLastProcessedCommitSha(Long repoId, String branch) {
@@ -301,7 +459,9 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
     }
 
     /// Upsert sessions for a checkpoint from metadata branch. Sessions array only (tasks/ excluded).
-    private void upsertSessionsForCheckpoint(Long repoId, String metadataRevision, String checkpointMetaJson, Long checkpointId) {
+    /// @return the ids of the sessions saved
+    private List<Long> upsertSessionsForCheckpoint(Long repoId, String metadataRevision, String checkpointMetaJson, Long checkpointId) {
+        List<Long> saved = new ArrayList<>();
         List<String> metadataPaths = metadataParser.getSessionMetadataPaths(checkpointMetaJson);
         for (int i = 0; i < metadataPaths.size(); i++) {
             String metaPath = metadataPaths.get(i);
@@ -319,7 +479,7 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             String promptPreview = null;
             if (StrUtil.isNotBlank(promptPath)) {
                 Optional<String> promptOpt = gitReader.getFileContent(repoId, metadataRevision, promptPath);
-                promptPreview = sessionMetadataParser.getFirstLineOfPrompt(promptOpt.orElse(null));
+                promptPreview = sessionMetadataParser.getLastPromptPreview(promptOpt.orElse(null));
             }
             parsed.setPromptPreview(promptPreview);
 
@@ -327,8 +487,9 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             session.setCheckpointId(checkpointId);
             session.setSessionIndex(i);
             copyParseResultToSession(parsed, session);
-            sessionRepository.save(session);
+            saved.add(sessionRepository.save(session).getId());
         }
+        return saved;
     }
 
     private void copyParseResultToSession(SessionParseResult from, Session to) {

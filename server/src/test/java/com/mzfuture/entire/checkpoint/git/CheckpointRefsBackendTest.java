@@ -114,11 +114,35 @@ class CheckpointRefsBackendTest {
 
     @Test
     void trailerPatternMatchesLegacyAndUlidIds() {
-        assertEquals("c14692dbdbc6", CheckpointTrailer.lastCheckpointId("msg\n\nEntire-Checkpoint: c14692dbdbc6\n"));
-        assertEquals(ULID, CheckpointTrailer.lastCheckpointId("msg\n\nEntire-Checkpoint: " + ULID));
-        assertEquals(ULID, CheckpointTrailer.lastCheckpointId("Entire-Checkpoint: c14692dbdbc6\nEntire-Checkpoint: " + ULID));
-        assertNull(CheckpointTrailer.lastCheckpointId("no trailer"));
-        assertNull(CheckpointTrailer.lastCheckpointId(null));
+        assertEquals(List.of("c14692dbdbc6"), CheckpointTrailer.checkpointIds("msg\n\nEntire-Checkpoint: c14692dbdbc6\n"));
+        assertEquals(List.of(ULID), CheckpointTrailer.checkpointIds("msg\n\nEntire-Checkpoint: " + ULID));
+        assertEquals(List.of("c14692dbdbc6", ULID), CheckpointTrailer.checkpointIds("Entire-Checkpoint: c14692dbdbc6\nEntire-Checkpoint: " + ULID));
+        assertEquals(List.of(), CheckpointTrailer.checkpointIds("no trailer"));
+        assertEquals(List.of(), CheckpointTrailer.checkpointIds(null));
+    }
+
+    @Test
+    void everyTrailerOfASquashMergeCountsOnce() {
+        // GitHub's squash merge message: each merged commit's message in turn, trailers included
+        String message = """
+                Add the update workflow (#8)
+
+                * feat: Add a tool
+
+                Entire-Checkpoint: 01M8YGNBTWX3RWCF50BRYHBAVA
+                Entire-Checkpoint: 01M8YMDMGRM07GZ22PR3RWKRZM
+
+                * docs: Document it
+
+                Entire-Checkpoint: 01M8YMDMGRM07GZ22PR3RWKRZM
+                Entire-Checkpoint: 01M8YMP1A29TZCESRWCJDJY6J2
+
+                ---------
+
+                Co-authored-by: Claude <noreply@anthropic.com>
+                """;
+        assertEquals(List.of("01M8YGNBTWX3RWCF50BRYHBAVA", "01M8YMDMGRM07GZ22PR3RWKRZM", "01M8YMP1A29TZCESRWCJDJY6J2"),
+                CheckpointTrailer.checkpointIds(message));
     }
 
     private static void writeOrphanCheckpoint(Repository repo) throws Exception {

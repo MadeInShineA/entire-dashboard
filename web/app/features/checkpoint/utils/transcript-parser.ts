@@ -40,7 +40,25 @@ export interface NormalizedTranscriptMeta {
   warnings?: string[]
 }
 
+/// Part of the session transcript a normalized transcript shows
+export interface TranscriptScope {
+  /** The whole session so far is shown, not only this checkpoint's part */
+  fullSession: boolean
+  startLine: number
+  endLine: number
+  totalLines: number
+  /** Entire did not record where this checkpoint's part starts: it was worked out from the session's checkpoints */
+  inferred: boolean
+  /** The part starts mid-turn: line of the prompt that started the turn, shown first; null when it starts with it */
+  promptLine?: number | null
+  /** Leading messages that come from that prompt */
+  promptMessages?: number
+  /** Messages between the prompt and the part, left out: they belong to earlier checkpoints of the turn */
+  skippedMessages?: number
+}
+
 export interface ParsedTranscript {
+  scope?: TranscriptScope | null
   schemaVersion?: number
   meta?: NormalizedTranscriptMeta
   title?: string

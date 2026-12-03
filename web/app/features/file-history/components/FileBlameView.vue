@@ -59,6 +59,21 @@ function hoverText(row: Row): string {
 const peekLine = ref<number | null>(null)
 const peekKey = computed(() => (peekLine.value != null ? rows.value[peekLine.value - 1]?.key ?? null : null))
 const peekSession = computed(() => (peekKey.value != null ? props.rowByKey.get(peekKey.value) ?? null : null))
+/** The clicked line: its own commit can differ from the checkpoint's (a checkpoint can span several commits) */
+const peekRow = computed(() => (peekLine.value != null ? rows.value[peekLine.value - 1] ?? null : null))
+/**
+ * Other sessions whose checkpoint is on the same commit and touched this file: a commit carrying several
+ * checkpoints (squashed or regrouped commits, a squash merge) cannot be split line by line
+ */
+const peekShared = computed(() => {
+  const ids = new Set(peekRow.value?.line.sharedCheckpointIds ?? [])
+  if (!ids.size) return []
+  const keys: number[] = []
+  props.rowByKey.forEach((r, key) => {
+    if (ids.has(r.checkpoint.id) && key !== peekKey.value) keys.push(key)
+  })
+  return keys
+})
 
 // Selection changed elsewhere (session list): close a card that no longer matches
 watch(() => props.selectedKey, (k) => {
@@ -182,9 +197,23 @@ const peekLinesOwned = computed(() =>
                       <span class="text-muted">Prompt: </span>{{ peekSession.session.promptPreview }}
                     </p>
                     <p class="text-xs text-muted truncate">
-                      <span class="font-mono">{{ peekSession.checkpoint.commitSha?.slice(0, 7) }}</span>
-                      {{ peekSession.checkpoint.commitMessage?.split('\n')[0] }}
+                      <span class="font-mono">{{ (peekRow?.line.commitSha ?? peekSession.checkpoint.commitSha)?.slice(0, 7) }}</span>
+                      <template v-if="!peekRow?.line.commitSha || peekRow.line.commitSha === peekSession.checkpoint.commitSha">
+                        {{ peekSession.checkpoint.commitMessage?.split('\n')[0] }}
+                      </template>
                       · {{ peekLinesOwned }} line{{ peekLinesOwned === 1 ? '' : 's' }} of this file
+                    </p>
+                    <p v-if="peekShared.length" class="text-xs text-muted">
+                      <UIcon name="i-lucide-git-merge" class="w-3 h-3 align-middle" />
+                      This commit combines several checkpoints, so the line may also come from
+                      <template v-for="(key, i) in peekShared" :key="key">
+                        <span class="inline-flex items-center gap-1 font-medium text-default"><span
+                          class="inline-block w-2 h-2 rounded-sm"
+                          :style="{ backgroundColor: slotByKey.has(key) ? sessionColorVar(slotByKey.get(key)) : 'var(--ui-border-accented)' }"
+                          aria-hidden="true"
+                        />{{ labelByKey.get(key) }}</span><template v-if="i < peekShared.length - 1">, </template>
+                      </template>.
+                      It is shown under the latest session that touched the file.
                     </p>
                   </div>
                   <UButton

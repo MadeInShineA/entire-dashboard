@@ -52,10 +52,35 @@ public class CommitGraphDTO {
         @Schema(description = "Shown branches whose head is this commit")
         private List<String> refs;
 
-        @Schema(description = "AI checkpoints linked to this commit, by SHA or by Entire-Checkpoint trailer")
+        @Schema(description = "AI checkpoints linked to this commit, by SHA or by Entire-Checkpoint trailers; several when commits were squashed or regrouped")
         private List<CheckpointDTO> checkpoints;
 
         @Schema(description = "Link to the commit on the repository's web interface, when known")
         private String commitUrl;
+
+        @Schema(description = "Each checkpoint's share of this commit's changed lines, for checkpoints sync linked to it; "
+                + "a checkpoint's own additions/deletions are its totals over all its commits")
+        private List<CheckpointShareDTO> checkpointShares;
+    }
+
+    @Data
+    @Schema(description = "A checkpoint's share of one commit's changed lines")
+    public static class CheckpointShareDTO {
+
+        @Schema(description = "Checkpoint.id (DB)")
+        private Long checkpointId;
+
+        @Schema(description = "Lines added by the commit credited to the checkpoint")
+        private int additions;
+
+        @Schema(description = "Lines deleted by the commit credited to the checkpoint")
+        private int deletions;
+
+        @Schema(description = "The checkpoint's tokens credited to this commit: all of them when the checkpoint is on this "
+                + "commit only, else a share in proportion to its lines in each of its commits")
+        private long tokens;
+
+        @Schema(description = "tokens is an estimate: the checkpoint is spread over several commits")
+        private boolean tokensEstimated;
     }
 }

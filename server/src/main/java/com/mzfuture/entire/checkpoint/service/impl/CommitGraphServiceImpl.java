@@ -3,8 +3,10 @@ package com.mzfuture.entire.checkpoint.service.impl;
 import com.mzfuture.entire.checkpoint.dto.response.CheckpointDTO;
 import com.mzfuture.entire.checkpoint.dto.response.CommitGraphDTO;
 import com.mzfuture.entire.checkpoint.entity.Checkpoint;
+import com.mzfuture.entire.checkpoint.entity.CheckpointCommit;
 import com.mzfuture.entire.checkpoint.git.CheckpointGitReader;
 import com.mzfuture.entire.checkpoint.git.CheckpointTrailer;
+import com.mzfuture.entire.checkpoint.repository.CheckpointCommitRepository;
 import com.mzfuture.entire.checkpoint.repository.CheckpointRepository;
 import com.mzfuture.entire.checkpoint.service.CheckpointService;
 import com.mzfuture.entire.checkpoint.service.CommitGraphService;
@@ -39,17 +41,20 @@ public class CommitGraphServiceImpl implements CommitGraphService {
 
     private final CheckpointGitReader gitReader;
     private final CheckpointRepository checkpointRepository;
+    private final CheckpointCommitRepository checkpointCommitRepository;
     private final CheckpointService checkpointService;
     private final RepoRepository repoRepository;
     private final List<GitPlatformAdapter> platformAdapters;
 
     public CommitGraphServiceImpl(CheckpointGitReader gitReader,
                                   CheckpointRepository checkpointRepository,
+                                  CheckpointCommitRepository checkpointCommitRepository,
                                   CheckpointService checkpointService,
                                   RepoRepository repoRepository,
                                   List<GitPlatformAdapter> platformAdapters) {
         this.gitReader = gitReader;
         this.checkpointRepository = checkpointRepository;
+        this.checkpointCommitRepository = checkpointCommitRepository;
         this.checkpointService = checkpointService;
         this.repoRepository = repoRepository;
         this.platformAdapters = platformAdapters;
@@ -81,36 +86,63 @@ public class CommitGraphServiceImpl implements CommitGraphService {
 
         CheckpointGitReader.GraphWalk walk = gitReader.walkGraph(repoId, shown, effectiveLimit);
 
-        // Checkpoints linked by the recorded commit SHA, else by the commit's Entire-Checkpoint trailer
-        // (squash merges, rebases and cherry-picks give the commit a new SHA)
+        // Checkpoints linked to each commit: those sync recorded for it (all of them: a commit can carry several),
+        // plus those named by its Entire-Checkpoint trailers, for commits made or rewritten since the last sync
         Set<String> shas = new HashSet<>();
-        Map<String, String> trailerBySha = new HashMap<>();
+        Map<String, List<String>> trailersBySha = new HashMap<>();
         for (CheckpointGitReader.GraphCommit c : walk.commits()) {
             shas.add(c.commitSha());
-            String trailer = CheckpointTrailer.lastCheckpointId(c.fullMessage());
-            if (trailer != null) {
-                trailerBySha.put(c.commitSha(), trailer);
+            List<String> trailers = CheckpointTrailer.checkpointIds(c.fullMessage());
+            if (!trailers.isEmpty()) {
+                trailersBySha.put(c.commitSha(), trailers);
             }
         }
         Map<String, Map<Long, Checkpoint>> checkpointsBySha = new HashMap<>();
+        // Each checkpoint's share of each commit's lines, as recorded by sync
+        Map<String, Map<Long, CheckpointCommit>> linkBySha = new HashMap<>();
         if (!shas.isEmpty()) {
+            Map<String, Set<Long>> linkedIdsBySha = new HashMap<>();
+            for (CheckpointCommit link : checkpointCommitRepository.findByRepoIdAndCommitShaIn(repoId, shas)) {
+                linkedIdsBySha.computeIfAbsent(link.getCommitSha(), k -> new HashSet<>()).add(link.getCheckpointId());
+                linkBySha.computeIfAbsent(link.getCommitSha(), k -> new HashMap<>()).put(link.getCheckpointId(), link);
+            }
+            Set<Long> linkedIds = new HashSet<>();
+            linkedIdsBySha.values().forEach(linkedIds::addAll);
+            Map<Long, Checkpoint> byId = new HashMap<>();
+            checkpointRepository.findAllById(linkedIds).forEach(cp -> byId.put(cp.getId(), cp));
+            linkedIdsBySha.forEach((sha, ids) -> ids.forEach(id -> {
+                Checkpoint cp = byId.get(id);
+                if (cp != null) {
+                    checkpointsBySha.computeIfAbsent(sha, k -> new LinkedHashMap<>()).put(cp.getId(), cp);
+                }
+            }));
+            // Checkpoints synced before commit links were recorded only have their own commit SHA
             for (Checkpoint cp : checkpointRepository.findByRepoIdAndCommitShaIn(repoId, shas)) {
                 checkpointsBySha.computeIfAbsent(cp.getCommitSha(), k -> new LinkedHashMap<>()).put(cp.getId(), cp);
             }
         }
-        if (!trailerBySha.isEmpty()) {
+        if (!trailersBySha.isEmpty()) {
+            Set<String> ids = new HashSet<>();
+            trailersBySha.values().forEach(ids::addAll);
             Map<String, Checkpoint> byCheckpointId = new HashMap<>();
-            for (Checkpoint cp : checkpointRepository.findByRepoIdAndCheckpointIdIn(repoId, new HashSet<>(trailerBySha.values()))) {
+            for (Checkpoint cp : checkpointRepository.findByRepoIdAndCheckpointIdIn(repoId, ids)) {
                 byCheckpointId.put(cp.getCheckpointId(), cp);
             }
-            trailerBySha.forEach((sha, id) -> {
+            trailersBySha.forEach((sha, trailers) -> trailers.forEach(id -> {
                 Checkpoint cp = byCheckpointId.get(id);
                 if (cp != null) {
                     checkpointsBySha.computeIfAbsent(sha, k -> new LinkedHashMap<>()).put(cp.getId(), cp);
                 }
-            });
+            }));
         }
         List<Checkpoint> linked = checkpointsBySha.values().stream().flatMap(m -> m.values().stream()).distinct().toList();
+        // Every commit each shown checkpoint is linked to, to share its tokens between them
+        Map<Long, List<CheckpointCommit>> linksByCheckpoint = new HashMap<>();
+        if (!linked.isEmpty()) {
+            for (CheckpointCommit link : checkpointCommitRepository.findByCheckpointIdIn(linked.stream().map(Checkpoint::getId).toList())) {
+                linksByCheckpoint.computeIfAbsent(link.getCheckpointId(), k -> new ArrayList<>()).add(link);
+            }
+        }
         Map<Long, CheckpointDTO> dtoById = new HashMap<>();
         for (CheckpointDTO dto : checkpointService.toDTOs(new ArrayList<>(linked))) {
             dtoById.put(dto.getId(), dto);
@@ -141,8 +173,23 @@ public class CommitGraphServiceImpl implements CommitGraphService {
                     cps.add(cp);
                 }
             }
-            cps.sort(Comparator.comparing(CheckpointDTO::getCommitTime, Comparator.nullsLast(Long::compareTo)));
+            // In the order they were made: ULIDs (CLI 0.13+) sort by creation time
+            cps.sort(Comparator.comparing(CheckpointDTO::getCheckpointId, Comparator.nullsLast(String::compareTo)));
             dto.setCheckpoints(cps);
+            List<CommitGraphDTO.CheckpointShareDTO> shares = new ArrayList<>();
+            Map<Long, CheckpointCommit> links = linkBySha.getOrDefault(c.commitSha(), Map.of());
+            for (CheckpointDTO cp : cps) {
+                CheckpointCommit link = links.get(cp.getId());
+                if (link != null && link.getAdditions() != null) {
+                    CommitGraphDTO.CheckpointShareDTO share = new CommitGraphDTO.CheckpointShareDTO();
+                    share.setCheckpointId(cp.getId());
+                    share.setAdditions(link.getAdditions());
+                    share.setDeletions(link.getDeletions() != null ? link.getDeletions() : 0);
+                    tokenShare(cp, link, linksByCheckpoint.getOrDefault(cp.getId(), List.of()), share);
+                    shares.add(share);
+                }
+            }
+            dto.setCheckpointShares(shares);
             if (adapter != null && webUrl != null) {
                 dto.setCommitUrl(adapter.buildCommitUrl(webUrl, c.commitSha()));
             }
@@ -159,6 +206,25 @@ public class CommitGraphServiceImpl implements CommitGraphService {
         dto.setCommits(commits);
         dto.setTruncated(walk.truncated());
         return dto;
+    }
+
+    /// A checkpoint's tokens credited to one of its commits. A checkpoint on a single commit keeps all of them.
+    /// One spread over several commits shares them like its lines: in proportion to its lines in each commit,
+    /// evenly when it changed no lines. Summed over its commits on its branch, the shares give its tokens back.
+    private static void tokenShare(CheckpointDTO cp, CheckpointCommit link, List<CheckpointCommit> links,
+                                   CommitGraphDTO.CheckpointShareDTO share) {
+        long tokens = cp.getTokenUsage() != null ? cp.getTokenUsage() : 0L;
+        List<CheckpointCommit> onBranch = links.stream().filter(l -> Boolean.TRUE.equals(l.getOnBranch())).toList();
+        if (onBranch.size() <= 1) {
+            share.setTokens(tokens);
+            return;
+        }
+        long total = onBranch.stream()
+                .mapToLong(l -> (l.getAdditions() != null ? l.getAdditions() : 0) + (l.getDeletions() != null ? l.getDeletions() : 0))
+                .sum();
+        long lines = (long) share.getAdditions() + share.getDeletions();
+        share.setTokens(total > 0 ? Math.round((double) tokens * lines / total) : tokens / onBranch.size());
+        share.setTokensEstimated(true);
     }
 
     /// The branch the repository's static site is published from, if it exists locally: as reported by the

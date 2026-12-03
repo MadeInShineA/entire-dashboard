@@ -7,7 +7,10 @@ import {
   flattenTree,
   collectFolderPaths,
 } from '../utils/file-tree'
+import { checkpointCreatedAt } from '../utils/checkpoint-time'
+import { formatDate } from '~/shared/utils/format'
 import type { CheckpointDTO } from '../types/checkpoint.types'
+import type { CheckpointShare } from '~/features/commit-graph/types/commit-graph.types'
 import type { SessionDTO } from '../types/session.types'
 import type { ParsedTranscript } from '../utils/transcript-parser'
 
@@ -17,9 +20,60 @@ const props = defineProps<{
   focusSessionId?: number | null
   /** Repo-relative file to show the diff of when opening */
   focusFile?: string | null
+  /**
+   * Every checkpoint of the commit being looked at (Tree page). A commit can carry several (squashed or regrouped
+   * commits, a squash merge): they are listed so one can switch between them
+   */
+  commitCheckpoints?: CheckpointDTO[] | null
+  /** Each of those checkpoints' share of the commit's lines */
+  commitShares?: CheckpointShare[] | null
+  /** The commit's SHA */
+  commitSha?: string | null
 }>()
 
 const open = defineModel<boolean>('open', { default: false })
+
+/** Checkpoint shown: the one opened, or another of the commit's checkpoints picked in the list */
+const activeCheckpoint = ref<CheckpointDTO | null>(null)
+watch(
+  () => [props.checkpoint, open.value] as const,
+  ([checkpoint, isOpen]) => {
+    if (isOpen) activeCheckpoint.value = checkpoint
+  },
+  { immediate: true }
+)
+
+/** The commit's checkpoints, when there are several to switch between */
+const commitList = computed(() => (props.commitCheckpoints?.length ?? 0) > 1 ? props.commitCheckpoints! : [])
+const shareById = computed(() => new Map((props.commitShares ?? []).map((s) => [s.checkpointId, s])))
+/** Prompt of each listed checkpoint (its first session's), loaded when the list is shown */
+const promptById = ref<Map<number, string | null>>(new Map())
+watch(
+  () => [commitList.value, open.value] as const,
+  async ([list, isOpen]) => {
+    if (!isOpen || !list.length) return
+    const entries = await Promise.all(list.map(async (cp) => {
+      try {
+        const rows = await sessionApi.list(cp.id)
+        return [cp.id, rows.find((r) => r.promptPreview)?.promptPreview ?? null] as const
+      } catch {
+        return [cp.id, null] as const
+      }
+    }))
+    promptById.value = new Map(entries)
+  },
+  { immediate: true }
+)
+
+function checkpointWhen(cp: CheckpointDTO): string {
+  const t = checkpointCreatedAt(cp.checkpointId)
+  return t != null ? formatDate(new Date(t), 'YYYY-MM-DD HH:mm') : cp.checkpointId.slice(0, 12)
+}
+
+function checkpointLines(cp: CheckpointDTO): string {
+  const share = shareById.value.get(cp.id)
+  return share ? `+${share.additions} −${share.deletions} in this commit` : `+${cp.additions ?? 0} −${cp.deletions ?? 0}`
+}
 
 const sessions = ref<SessionDTO[]>([])
 const sessionsLoading = ref(false)
@@ -27,6 +81,29 @@ const selectedSessionIndex = ref(0)
 const transcriptRaw = ref<string | null>(null)
 const transcriptLoading = ref(false)
 const parsedTranscript = ref<ParsedTranscript | null>(null)
+/** Show the whole session so far instead of this checkpoint's part (Entire stores the whole session in each checkpoint) */
+const fullSession = ref(false)
+const scope = computed(() => parsedTranscript.value?.scope ?? null)
+/**
+ * A part that starts mid-turn begins with the turn's prompt, then skips to the checkpoint's own messages:
+ * the transcript is shown in two pieces around a note saying what was left out
+ */
+const promptHead = computed<ParsedTranscript | null>(() => {
+  const p = parsedTranscript.value
+  const n = p?.scope?.promptLine != null ? (p.scope.promptMessages ?? 0) : 0
+  return p && n > 0 ? { ...p, messages: p.messages.slice(0, n) } : null
+})
+const ownPart = computed<ParsedTranscript | null>(() => {
+  const p = parsedTranscript.value
+  if (!p || !promptHead.value) return p
+  return { ...p, messages: p.messages.slice(promptHead.value.messages.length) }
+})
+
+/** The checkpoint's part is a strict subset of the session: offer the whole session */
+const isPartial = computed(() => {
+  const s = scope.value
+  return !!s && (s.startLine > 0 || s.endLine < s.totalLines)
+})
 const selectedFile = ref<string | null>(null)
 const expandedPaths = ref<Set<string>>(new Set())
 
@@ -36,17 +113,19 @@ const selectedSession = computed(() => {
 })
 
 watch(
-  () => [props.checkpoint, open.value] as const,
+  () => [activeCheckpoint.value, open.value] as const,
   async ([checkpoint, isOpen]) => {
     if (!checkpoint || !isOpen) return
     sessionsLoading.value = true
     try {
       sessions.value = await sessionApi.list(checkpoint.id)
-      const focusIdx = props.focusSessionId != null
+      // The session to focus belongs to the checkpoint that was opened, not to one picked in the list
+      const focusIdx = props.focusSessionId != null && checkpoint === props.checkpoint
         ? sessions.value.findIndex((s) => s.id === props.focusSessionId)
         : -1
       selectedSessionIndex.value = Math.max(focusIdx, 0)
       selectedFile.value = null
+      fullSession.value = false
       await loadTranscript(sessions.value[selectedSessionIndex.value]?.id)
       if (props.focusFile) {
         selectedFile.value = matchTranscriptFile(props.focusFile)
@@ -89,12 +168,12 @@ function showDiffFor(rawPath: string) {
 }
 
 function openInFiles(transcriptPath: string) {
-  if (!props.checkpoint) return
+  if (!activeCheckpoint.value) return
   open.value = false
   navigateTo({
     path: '/admin/files',
     query: {
-      repoId: String(props.checkpoint.repoId),
+      repoId: String(activeCheckpoint.value.repoId),
       path: toRepoPath(transcriptPath),
     },
   })
@@ -116,7 +195,7 @@ async function loadTranscript(sessionId?: number) {
   let parsed: ParsedTranscript | null = null
   try {
     try {
-      parsed = await sessionApi.getNormalizedTranscript(sessionId)
+      parsed = await sessionApi.getNormalizedTranscript(sessionId, fullSession.value)
     } catch {
       raw = await sessionApi.getContent(sessionId, 'transcript')
       parsed = parseTranscript(raw)
@@ -134,10 +213,17 @@ async function loadTranscript(sessionId?: number) {
 async function selectSession(idx: number) {
   selectedSessionIndex.value = idx
   selectedFile.value = null
+  fullSession.value = false
   const session = sessions.value[idx]
   if (session) {
     await loadTranscript(session.id)
   }
+}
+
+async function toggleFullSession() {
+  fullSession.value = !fullSession.value
+  selectedFile.value = null
+  await loadTranscript(selectedSession.value?.id)
 }
 
 function selectFile(file: string) {
@@ -193,23 +279,49 @@ const sessionSubtitle = (idx: number) => {
     <template #header>
       <div class="flex items-center gap-2 min-w-0">
         <h2 class="text-base font-medium truncate">
-          {{ checkpoint?.checkpointId ?? 'Checkpoint' }}
+          {{ activeCheckpoint?.checkpointId ?? 'Checkpoint' }}
         </h2>
-        <span v-if="checkpoint?.repoName" class="text-sm text-gray-500 truncate">
-          {{ checkpoint.repoName }}
+        <span v-if="activeCheckpoint?.repoName" class="text-sm text-gray-500 truncate">
+          {{ activeCheckpoint.repoName }}
         </span>
       </div>
       <UButton color="neutral" variant="ghost" icon="i-lucide-x" size="md" square @click="open = false" />
     </template>
 
     <template #body>
-      <div v-if="!checkpoint" class="p-6 text-gray-500">
+      <div v-if="!activeCheckpoint" class="p-6 text-gray-500">
         Select a checkpoint
       </div>
 
       <div v-else class="flex flex-1 min-h-0">
         <!-- Left sidebar: Sessions + Files -->
         <div class="w-64 shrink-0 border-r border-gray-200 dark:border-gray-700 flex flex-col overflow-hidden">
+          <div v-if="commitList.length" class="p-3 border-b border-gray-200 dark:border-gray-700 max-h-[45%] overflow-auto shrink-0">
+            <div class="text-xs font-medium text-gray-500 uppercase tracking-wider mb-2">
+              Checkpoints on <span class="font-mono normal-case">{{ commitSha?.slice(0, 7) ?? 'this commit' }}</span>
+              ({{ commitList.length }})
+            </div>
+            <div class="space-y-1">
+              <button
+                v-for="cp in commitList"
+                :key="cp.id"
+                type="button"
+                class="w-full text-left px-3 py-2 rounded-md text-sm transition-colors"
+                :class="activeCheckpoint?.id === cp.id
+                  ? 'bg-primary/10 text-primary'
+                  : 'hover:bg-gray-100 dark:hover:bg-gray-800 text-default'"
+                :aria-current="activeCheckpoint?.id === cp.id ? 'true' : undefined"
+                @click="activeCheckpoint = cp"
+              >
+                <div class="font-medium truncate" :title="promptById.get(cp.id) ?? cp.checkpointId">
+                  {{ promptById.get(cp.id) || cp.checkpointId }}
+                </div>
+                <div class="text-xs text-gray-500 mt-0.5 truncate tabular-nums">
+                  {{ checkpointWhen(cp) }} · {{ checkpointLines(cp) }}
+                </div>
+              </button>
+            </div>
+          </div>
           <div class="p-3 border-b border-gray-200 dark:border-gray-700">
             <div class="text-xs font-medium text-gray-500 uppercase tracking-wider mb-2">Sessions</div>
             <div v-if="sessionsLoading" class="flex justify-center py-4">
@@ -322,9 +434,61 @@ const sessionSubtitle = (idx: number) => {
             />
           </div>
 
-          <div v-else-if="parsedTranscript" class="flex-1 overflow-auto p-4">
+          <div v-else-if="parsedTranscript" class="flex-1 overflow-auto p-4 space-y-3">
+            <div
+              v-if="scope && (isPartial || scope.fullSession)"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-default bg-elevated/50 px-3 py-2 text-xs text-muted"
+            >
+              <span class="flex items-center gap-1.5 min-w-0">
+                <UIcon :name="scope.fullSession ? 'i-lucide-scroll-text' : 'i-lucide-scissors'" class="w-3.5 h-3.5 shrink-0" />
+                <template v-if="scope.fullSession">
+                  Whole session up to this checkpoint, including the work of earlier checkpoints.
+                </template>
+                <template v-else>
+                  Only this checkpoint's part of the session<template v-if="scope.inferred">
+                    (estimated: Entire did not record where it starts)</template>.
+                  Entire saves the whole session in every checkpoint.
+                </template>
+              </span>
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                :icon="scope.fullSession ? 'i-lucide-scissors' : 'i-lucide-scroll-text'"
+                :label="scope.fullSession ? 'This checkpoint only' : 'Show whole session'"
+                @click="toggleFullSession"
+              />
+            </div>
+            <div
+              v-if="!parsedTranscript.messages.length && scope && !scope.fullSession"
+              class="py-8 text-center text-sm text-muted"
+            >
+              No messages in this checkpoint's part of the session.
+            </div>
+            <template v-if="promptHead">
+              <SessionTranscriptViewer
+                :parsed="promptHead"
+                @show-file-diff="showDiffFor"
+                @open-in-files="openInFiles"
+              />
+              <div class="flex items-center gap-3 text-xs text-muted" role="separator">
+                <span class="flex-1 border-t border-dashed border-accented" aria-hidden="true" />
+                <span v-if="scope?.skippedMessages">
+                  {{ scope.skippedMessages }} earlier step{{ scope.skippedMessages === 1 ? '' : 's' }} of this prompt belong to the previous checkpoint
+                </span>
+                <span v-else>Earlier steps of this prompt belong to the previous checkpoint</span>
+                <span class="flex-1 border-t border-dashed border-accented" aria-hidden="true" />
+              </div>
+              <div
+                v-if="!ownPart?.messages.length"
+                class="py-4 text-center text-sm text-muted"
+              >
+                No further messages in this checkpoint's part.
+              </div>
+            </template>
             <SessionTranscriptViewer
-              :parsed="parsedTranscript"
+              v-if="ownPart"
+              :parsed="ownPart"
               @show-file-diff="showDiffFor"
               @open-in-files="openInFiles"
             />

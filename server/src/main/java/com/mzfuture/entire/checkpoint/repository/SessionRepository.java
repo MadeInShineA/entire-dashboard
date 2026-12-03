@@ -19,6 +19,12 @@ public interface SessionRepository extends JpaRepository<Session, Long> {
             "SELECT s FROM Session s WHERE s.checkpointId IN (SELECT c.id FROM Checkpoint c WHERE c.repoId = :repoId)")
     List<Session> findAllByRepoId(@org.springframework.data.repository.query.Param("repoId") Long repoId);
 
+    /// Sessions of a repository that belong to the same agent session (Session.sessionId): one per checkpoint saved in it
+    @org.springframework.data.jpa.repository.Query(
+            "SELECT s FROM Session s WHERE s.sessionId = :sessionId AND s.checkpointId IN (SELECT c.id FROM Checkpoint c WHERE c.repoId = :repoId)")
+    List<Session> findBySessionIdAndRepoId(@org.springframework.data.repository.query.Param("sessionId") String sessionId,
+                                           @org.springframework.data.repository.query.Param("repoId") Long repoId);
+
     /// Per-checkpoint session sums for checkpoints committed in a time range (Entire CLI 0.13.2+ metadata).
     /// Columns: checkpointId, sessionCount, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens,
     /// apiCallCount, turnCount, model (one of the sessions' models; sessions of a checkpoint normally share one)

@@ -20,5 +20,15 @@ public interface SessionService {
     Optional<String> getContent(Long sessionId, String file);
 
     /// Parsed transcript for admin UI (OpenCode JSON, Cursor NDJSON, or unknown with warnings).
-    Optional<NormalizedTranscriptDTO> getNormalizedTranscript(Long sessionId);
+    /// @param fullSession true for the whole session so far, false for the checkpoint's own part
+    Optional<NormalizedTranscriptDTO> getNormalizedTranscript(Long sessionId, boolean fullSession);
+
+    /// What a session's own part of the conversation (this checkpoint's part, see TranscriptScope) holds
+    /// @param promptPreview first line of the prompt it opens with: its first prompt, or the prompt of the turn it
+    ///                      starts in the middle of; null when there is none
+    /// @param editedFiles repo-relative paths of the files its tool calls edited or wrote
+    record OwnPart(String promptPreview, java.util.List<String> editedFiles) {}
+
+    /// The session's own part of the conversation; empty when the transcript cannot be read or split into lines
+    Optional<OwnPart> ownPart(Long sessionId);
 }

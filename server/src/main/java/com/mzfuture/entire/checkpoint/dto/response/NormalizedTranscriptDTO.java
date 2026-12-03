@@ -32,4 +32,7 @@ public class NormalizedTranscriptDTO {
     private List<TranscriptFileChangeSummaryDTO> fileChanges;
 
     private List<TranscriptMessageViewDTO> messages;
+
+    @Schema(description = "Part of the session transcript shown; null when the transcript cannot be split into lines")
+    private NormalizedTranscriptScopeDTO scope;
 }

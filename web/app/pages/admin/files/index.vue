@@ -343,7 +343,9 @@ onMounted(async () => {
                   Click a session, or any line it wrote below, to highlight its lines. The clock button shows the file as it was at
                   that checkpoint; the panel button opens its transcript and diff for this file.
                   Attribution is per commit: a line belongs to a session when the commit that last changed it carries
-                  that session's checkpoint, even if it was edited by hand before committing.
+                  that session's checkpoint, even if it was edited by hand before committing. When that commit carries
+                  several checkpoints (squashed commits, a squash merge), the line goes to the latest session that touched
+                  the file, and its card names the others.
                 </p>
               </section>
 

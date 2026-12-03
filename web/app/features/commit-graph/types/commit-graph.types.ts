@@ -13,9 +13,25 @@ export interface GraphCommit {
   commitTime: number
   /** Shown branches whose head is this commit */
   refs: string[]
-  /** AI checkpoints linked to this commit */
+  /** AI checkpoints linked to this commit, in the order they were made */
   checkpoints: CheckpointDTO[]
+  /**
+   * Each checkpoint's share of this commit's lines (a checkpoint's own additions/deletions are its totals over all
+   * its commits); missing for checkpoints sync has not linked to the commit yet
+   */
+  checkpointShares?: CheckpointShare[]
   commitUrl?: string | null
+}
+
+export interface CheckpointShare {
+  /** CheckpointDTO.id */
+  checkpointId: number
+  additions: number
+  deletions: number
+  /** The checkpoint's tokens credited to this commit: all of them, or a share when it spans several commits */
+  tokens: number
+  /** tokens is a share in proportion to lines: the checkpoint spans several commits */
+  tokensEstimated: boolean
 }
 
 export interface CommitGraph {

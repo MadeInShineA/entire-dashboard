@@ -95,6 +95,23 @@ public class SessionMetadataParser {
     }
 
     /// Extract first line of prompt text for list preview.
+    /// First line of the last prompt in prompt.txt: the prompt that led to the checkpoint. prompt.txt can list
+    /// several prompts, separated by "---" lines, starting long before the checkpoint's own turn.
+    public String getLastPromptPreview(String promptText) {
+        if (promptText == null || promptText.isBlank()) {
+            return null;
+        }
+        String[] blocks = promptText.split("\\R---\\R");
+        for (int i = blocks.length - 1; i >= 0; i--) {
+            for (String line : blocks[i].split("\\R")) {
+                if (!line.isBlank()) {
+                    return line.trim();
+                }
+            }
+        }
+        return null;
+    }
+
     public String getFirstLineOfPrompt(String promptText) {
         if (promptText == null || promptText.isEmpty()) {
             return null;

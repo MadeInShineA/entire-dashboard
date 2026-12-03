@@ -86,5 +86,8 @@ public class FileHistoryDTO {
 
         @Schema(description = "Session.id (DB) the line is attributed to, null if none")
         private Long sessionId;
+
+        @Schema(description = "Other Checkpoint.id (DB) of the same commit that may have written the line: a commit carrying several checkpoints (squashed or regrouped commits, a squash merge) cannot be split line by line. Empty when the commit has a single checkpoint")
+        private List<Long> sharedCheckpointIds;
     }
 }

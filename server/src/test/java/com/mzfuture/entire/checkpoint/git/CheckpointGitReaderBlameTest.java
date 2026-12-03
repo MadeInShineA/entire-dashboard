@@ -65,7 +65,7 @@ class CheckpointGitReaderBlameTest {
         assertTrue(atFirst.lines().stream().allMatch(l -> first.getName().equals(l.commitSha())));
         assertEquals(first.getName(), reader.blameAtCommit(1L, first.getName().substring(0, 7), "a.txt", 1000).orElseThrow().headSha());
         assertTrue(reader.blameAtCommit(1L, "0000000000000000000000000000000000000000", "a.txt", 1000).isEmpty());
-        assertTrue(blame.lines().stream().allMatch(l -> l.checkpointTrailer() == null));
+        assertTrue(blame.lines().stream().allMatch(l -> l.checkpointIds().isEmpty()));
     }
 
     @Test
@@ -112,7 +112,8 @@ class CheckpointGitReaderBlameTest {
             Files.writeString(repoDir.toPath().resolve("a.txt"), "one\n");
             git.add().addFilepattern(".").call();
             // A squash merge: new SHA, same Entire-Checkpoint trailer as the branch commit
-            git.commit().setMessage("Squashed (#1)\n\nEntire-Checkpoint: 01M8E76RA7EPN915FJHD0ZV2JT\n\nCo-authored-by: x <x@x>")
+            git.commit().setMessage("Squashed (#1)\n\nEntire-Checkpoint: 01M8E76RA7EPN915FJHD0ZV2JT\n\n"
+                            + "* second commit\n\nEntire-Checkpoint: 01M8YJ4MEFWXFZNK1PKFMH1W5S\n\nCo-authored-by: x <x@x>")
                     .setAuthor("alice", "a@a").setCommitter("alice", "a@a").call();
         }
         GitProperties props = new GitProperties();
@@ -120,6 +121,44 @@ class CheckpointGitReaderBlameTest {
         CheckpointGitReader reader = new CheckpointGitReader(new GitOperationServiceImpl(props));
 
         CheckpointGitReader.BlameData blame = reader.blame(1L, "main", "a.txt", 1000).orElseThrow();
-        assertEquals("01M8E76RA7EPN915FJHD0ZV2JT", blame.lines().get(0).checkpointTrailer());
+        assertEquals(List.of("01M8E76RA7EPN915FJHD0ZV2JT", "01M8YJ4MEFWXFZNK1PKFMH1W5S"), blame.lines().get(0).checkpointIds());
+    }
+
+    @Test
+    void perFileLineStatsAndChangedPaths(@TempDir Path tmp) throws Exception {
+        File repoDir = tmp.resolve("data/1").toFile();
+        Path root = repoDir.toPath();
+        RevCommit second;
+        try (Git git = Git.init().setDirectory(repoDir).setInitialBranch("main").call()) {
+            Files.writeString(root.resolve("a.txt"), "one\ntwo\n");
+            Files.writeString(root.resolve("gone.txt"), "x\n");
+            git.add().addFilepattern(".").call();
+            git.commit().setMessage("init").setAuthor("a", "a@a").setCommitter("a", "a@a").call();
+            Files.writeString(root.resolve("a.txt"), "one\nTWO\nthree\n");
+            Files.writeString(root.resolve("b.txt"), "new\n");
+            Files.write(root.resolve("data.db"), new byte[]{0, 1, 10, 2, 0, 10, 3});
+            Files.delete(root.resolve("gone.txt"));
+            git.add().addFilepattern(".").call();
+            git.rm().addFilepattern("gone.txt").call();
+            second = git.commit().setMessage("change\n\nEntire-Checkpoint: 01M8E76RA7EPN915FJHD0ZV2JT")
+                    .setAuthor("a", "a@a").setCommitter("a", "a@a").call();
+        }
+        GitProperties props = new GitProperties();
+        props.setDataPath(tmp.resolve("data").toString());
+        CheckpointGitReader reader = new CheckpointGitReader(new GitOperationServiceImpl(props));
+
+        var byFile = reader.getCommitFileLineStats(1L, second.getName()).orElseThrow();
+        assertEquals(new CheckpointGitReader.LineStats(2, 1), byFile.get("a.txt"));
+        assertEquals(new CheckpointGitReader.LineStats(1, 0), byFile.get("b.txt"));
+        assertEquals(new CheckpointGitReader.LineStats(0, 1), byFile.get("gone.txt"));
+        // Binary files have no lines, as with git diff --numstat
+        assertTrue(!byFile.containsKey("data.db"));
+        assertEquals(new CheckpointGitReader.LineStats(3, 2), reader.getCommitLineStats(1L, second.getName()).orElseThrow());
+        assertEquals(java.util.Set.of("a.txt", "b.txt", "data.db", "gone.txt"), reader.getChangedPaths(1L, second.getName()));
+
+        CheckpointGitReader.CommitInfo info = reader.getCommitInfo(1L, second.getName().substring(0, 10)).orElseThrow();
+        assertEquals(second.getName(), info.commitSha());
+        assertTrue(info.fullMessage().contains("Entire-Checkpoint"));
+        assertTrue(reader.getCommitInfo(1L, "0000000000000000000000000000000000000000").isEmpty());
     }
 }

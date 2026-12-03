@@ -459,18 +459,17 @@ public class CheckpointGitReader {
             int total = text.size();
             int count = Math.min(total, maxLines);
             List<BlameLine> lines = new ArrayList<>(count);
-            Map<String, Optional<String>> trailerBySha = new HashMap<>();
+            Map<String, List<String>> trailersBySha = new HashMap<>();
             for (int i = 0; i < count; i++) {
                 RevCommit c = result.getSourceCommit(i);
-                String trailer = c == null ? null : trailerBySha
-                        .computeIfAbsent(c.getName(), sha -> Optional.ofNullable(CheckpointTrailer.lastCheckpointId(c.getFullMessage())))
-                        .orElse(null);
+                List<String> trailers = c == null ? List.of() : trailersBySha
+                        .computeIfAbsent(c.getName(), sha -> CheckpointTrailer.checkpointIds(c.getFullMessage()));
                 lines.add(new BlameLine(
                         text.getString(i),
                         c != null ? c.getName() : null,
                         c != null ? getAuthorName(c) : null,
                         c != null ? toCommitTimeMs(c) : 0L,
-                        trailer));
+                        trailers));
             }
             return Optional.of(new BlameData(head.getName(), false, total > count, lines));
         } catch (IOException | GitAPIException e) {
@@ -480,8 +479,8 @@ public class CheckpointGitReader {
     }
 
     /// One blamed line: its text and the commit that last changed it (commitSha null if unknown).
-    /// checkpointTrailer is that commit's Entire-Checkpoint id, if any.
-    public record BlameLine(String content, String commitSha, String authorName, long commitTime, String checkpointTrailer) {}
+    /// checkpointIds are that commit's Entire-Checkpoint ids (several when commits were squashed), empty if none.
+    public record BlameLine(String content, String commitSha, String authorName, long commitTime, List<String> checkpointIds) {}
 
     /// Blame of a whole file at a branch head
     public record BlameData(String headSha, boolean binary, boolean truncated, List<BlameLine> lines) {}
@@ -541,6 +540,22 @@ public class CheckpointGitReader {
     /// Root commit returns LineStats(0, 0). Merge commits use first parent only.
     /// @return LineStats with additions and deletions, or empty on error
     public Optional<LineStats> getCommitLineStats(Long repoId, String commitSha) {
+        return getCommitFileLineStats(repoId, commitSha).map(byFile -> {
+            int additions = 0;
+            int deletions = 0;
+            for (LineStats s : byFile.values()) {
+                additions += s.additions();
+                deletions += s.deletions();
+            }
+            return new LineStats(additions, deletions);
+        });
+    }
+
+    /// Line addition/deletion stats of a commit per changed file (diff against first parent), keyed by the file's
+    /// path after the commit, or before it for a deleted file. Submodule pointer changes are left out.
+    /// Root commit returns an empty map. Merge commits use first parent only.
+    /// @return path -> stats, in diff order, or empty on error
+    public Optional<Map<String, LineStats>> getCommitFileLineStats(Long repoId, String commitSha) {
         File repoDir = new File(gitOperationService.getLocalRepositoryPath(repoId));
         if (!repoDir.exists() || !new File(repoDir, ".git").exists()) {
             return Optional.empty();
@@ -554,7 +569,7 @@ public class CheckpointGitReader {
             try (RevWalk walk = new RevWalk(repository)) {
                 RevCommit commit = walk.parseCommit(revId);
                 if (commit.getParentCount() == 0) {
-                    return Optional.of(new LineStats(0, 0));
+                    return Optional.of(Map.of());
                 }
                 RevCommit parent = walk.parseCommit(commit.getParent(0));
                 CanonicalTreeParser oldTree = new CanonicalTreeParser();
@@ -565,8 +580,7 @@ public class CheckpointGitReader {
                 try (DiffFormatter diffFormatter = new DiffFormatter(DisabledOutputStream.INSTANCE)) {
                     diffFormatter.setRepository(repository);
                     List<DiffEntry> entries = diffFormatter.scan(oldTree, newTree);
-                    int additions = 0;
-                    int deletions = 0;
+                    Map<String, LineStats> byFile = new java.util.LinkedHashMap<>();
                     DiffAlgorithm diffAlg = DiffAlgorithm.getAlgorithm(DiffAlgorithm.SupportedAlgorithm.HISTOGRAM);
                     for (DiffEntry entry : entries) {
                         // Submodule pointer changes reference commits of another repository, not blobs
@@ -581,15 +595,26 @@ public class CheckpointGitReader {
                                 : repository.resolve(entry.getNewId().name());
                         if (oldId == null) oldId = ObjectId.zeroId();
                         if (newId == null) newId = ObjectId.zeroId();
-                        RawText a = loadRawTextForDiff(reader, oldId, newId, true);
-                        RawText b = loadRawTextForDiff(reader, oldId, newId, false);
+                        byte[] oldBytes = loadBytes(reader, oldId);
+                        byte[] newBytes = loadBytes(reader, newId);
+                        // Binary files (images, SQLite databases...) have no lines: git reports them as "-", skip them
+                        if (RawText.isBinary(oldBytes) || RawText.isBinary(newBytes)) {
+                            continue;
+                        }
+                        RawText a = new RawText(oldBytes);
+                        RawText b = new RawText(newBytes);
                         EditList editList = diffAlg.diff(RawTextComparator.DEFAULT, a, b);
+                        int additions = 0;
+                        int deletions = 0;
                         for (Edit edit : editList) {
                             deletions += edit.getEndA() - edit.getBeginA();
                             additions += edit.getEndB() - edit.getBeginB();
                         }
+                        String path = entry.getChangeType() == DiffEntry.ChangeType.DELETE ? entry.getOldPath() : entry.getNewPath();
+                        byFile.merge(path, new LineStats(additions, deletions),
+                                (x, y) -> new LineStats(x.additions() + y.additions(), x.deletions() + y.deletions()));
                     }
-                    return Optional.of(new LineStats(additions, deletions));
+                    return Optional.of(byFile);
                 }
             }
         } catch (IOException e) {
@@ -598,13 +623,75 @@ public class CheckpointGitReader {
         }
     }
 
-    private static RawText loadRawTextForDiff(ObjectReader reader, AnyObjectId oldId, AnyObjectId newId, boolean wantOld) throws IOException {
-        AnyObjectId loadId = wantOld ? oldId : newId;
-        if (loadId == null || loadId.equals(ObjectId.zeroId())) {
-            return new RawText(new byte[0]);
+    /// Paths a commit changes against its first parent (both sides of a move); every path for a root commit
+    /// @return the paths, empty if the commit cannot be read
+    public java.util.Set<String> getChangedPaths(Long repoId, String commitSha) {
+        File repoDir = new File(gitOperationService.getLocalRepositoryPath(repoId));
+        if (commitSha == null || !repoDir.exists() || !new File(repoDir, ".git").exists()) {
+            return java.util.Set.of();
         }
-        ObjectLoader loader = reader.open(loadId);
-        return new RawText(loader.getBytes());
+        try (Repository repository = openRepository(repoDir);
+             ObjectReader reader = repository.newObjectReader();
+             RevWalk walk = new RevWalk(repository);
+             DiffFormatter diffFormatter = new DiffFormatter(DisabledOutputStream.INSTANCE)) {
+            ObjectId revId = repository.resolve(commitSha + "^{commit}");
+            if (revId == null) {
+                return java.util.Set.of();
+            }
+            RevCommit commit = walk.parseCommit(revId);
+            org.eclipse.jgit.treewalk.AbstractTreeIterator oldTree = new org.eclipse.jgit.treewalk.EmptyTreeIterator();
+            if (commit.getParentCount() > 0) {
+                CanonicalTreeParser parentTree = new CanonicalTreeParser();
+                parentTree.reset(reader, walk.parseCommit(commit.getParent(0)).getTree());
+                oldTree = parentTree;
+            }
+            CanonicalTreeParser newTree = new CanonicalTreeParser();
+            newTree.reset(reader, commit.getTree());
+            diffFormatter.setRepository(repository);
+            java.util.Set<String> paths = new java.util.HashSet<>();
+            for (DiffEntry entry : diffFormatter.scan(oldTree, newTree)) {
+                if (entry.getChangeType() != DiffEntry.ChangeType.ADD) {
+                    paths.add(entry.getOldPath());
+                }
+                if (entry.getChangeType() != DiffEntry.ChangeType.DELETE) {
+                    paths.add(entry.getNewPath());
+                }
+            }
+            return paths;
+        } catch (IOException e) {
+            log.debug("Changed paths failed: repoId={}, commit={}, error={}", repoId, commitSha, e.getMessage());
+            return java.util.Set.of();
+        }
+    }
+
+    /// A single commit's message, author and time
+    /// @return the commit, or empty if it is not in the local clone
+    public Optional<CommitInfo> getCommitInfo(Long repoId, String commitSha) {
+        File repoDir = new File(gitOperationService.getLocalRepositoryPath(repoId));
+        if (commitSha == null || !repoDir.exists() || !new File(repoDir, ".git").exists()) {
+            return Optional.empty();
+        }
+        try (Repository repository = openRepository(repoDir);
+             RevWalk walk = new RevWalk(repository)) {
+            ObjectId revId = repository.resolve(commitSha + "^{commit}");
+            if (revId == null) {
+                return Optional.empty();
+            }
+            RevCommit c = walk.parseCommit(revId);
+            return Optional.of(new CommitInfo(c.getName(), c.getFullMessage(), getAuthorName(c), toCommitTimeMs(c)));
+        } catch (IOException e) {
+            log.debug("Read commit failed: repoId={}, commit={}, error={}", repoId, commitSha, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /// Content of a blob, empty for the zero id (a file added or deleted)
+    private static byte[] loadBytes(ObjectReader reader, AnyObjectId id) throws IOException {
+        if (id == null || id.equals(ObjectId.zeroId())) {
+            return new byte[0];
+        }
+        ObjectLoader loader = reader.open(id);
+        return loader.getBytes();
     }
 
     /// Resolve branch ref to commit ObjectId. Tries resolve(), then refresh+resolve(), then exactRef() for packed-refs.

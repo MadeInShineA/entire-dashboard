@@ -6,7 +6,6 @@
 import AgentBadge from '~/features/overview/components/AgentBadge.vue'
 import { useAgentColors } from '~/features/overview/composables/useAgentColors'
 import { formatDate, formatTokenCount } from '~/shared/utils/format'
-import type { CheckpointDTO } from '~/features/checkpoint/types/checkpoint.types'
 import type { GraphCommit } from '../types/commit-graph.types'
 import { layoutGraph, type GraphEdge } from '../utils/graph-layout'
 
@@ -17,7 +16,7 @@ const props = defineProps<{
   dimPlain?: boolean
 }>()
 
-const emit = defineEmits<{ open: [checkpoint: CheckpointDTO] }>()
+const emit = defineEmits<{ open: [commit: GraphCommit] }>()
 
 const { getAgentColor, agentSymbolSvg } = useAgentColors()
 
@@ -47,10 +46,25 @@ function edgePath(e: GraphEdge, row: number): string {
 const hovered = ref<string | null>(null)
 
 const firstAgent = (c: GraphCommit) => c.checkpoints.find((cp) => cp.agent)?.agent ?? null
-const totalTokens = (c: GraphCommit) => c.checkpoints.reduce((s, cp) => s + (cp.tokenUsage ?? 0), 0)
+/**
+ * Tokens spent on this commit: each checkpoint's share of its tokens (a checkpoint spread over several commits is
+ * split between them, so it is not counted in full on each), its whole usage when sync has not linked it yet
+ */
+function commitTokens(c: GraphCommit): { tokens: number; estimated: boolean } {
+  const shares = new Map((c.checkpointShares ?? []).map((s) => [s.checkpointId, s]))
+  let tokens = 0
+  let estimated = false
+  for (const cp of c.checkpoints) {
+    const share = shares.get(cp.id)
+    tokens += share ? share.tokens : (cp.tokenUsage ?? 0)
+    estimated ||= !!share?.tokensEstimated
+  }
+  return { tokens, estimated }
+}
 
+/** Opens the commit's checkpoints: the panel lists all of them when there are several */
 function onRowClick(c: GraphCommit) {
-  if (c.checkpoints.length) emit('open', c.checkpoints[0]!)
+  if (c.checkpoints.length) emit('open', c)
 }
 
 function tooltip(c: GraphCommit) {
@@ -132,10 +146,22 @@ function tooltip(c: GraphCommit) {
 
         <div v-if="row.commit.checkpoints.length" class="flex items-center gap-2 shrink-0">
           <AgentBadge :agent="firstAgent(row.commit)" />
-          <span v-if="row.commit.checkpoints.length > 1" class="text-xs text-muted">+{{ row.commit.checkpoints.length - 1 }}</span>
-          <span v-if="totalTokens(row.commit)" class="hidden md:inline text-xs text-muted tabular-nums">
-            {{ formatTokenCount(totalTokens(row.commit)) }} tok
-          </span>
+          <UTooltip
+            v-if="row.commit.checkpoints.length > 1"
+            :text="`${row.commit.checkpoints.length} checkpoints on this commit: click the row to see them all`"
+          >
+            <span class="text-xs text-muted tabular-nums">+{{ row.commit.checkpoints.length - 1 }}</span>
+          </UTooltip>
+          <UTooltip
+            v-if="commitTokens(row.commit).tokens"
+            :text="commitTokens(row.commit).estimated
+              ? 'Estimate: some of these checkpoints span several commits, so their tokens are shared between those commits in proportion to the lines changed in each'
+              : 'Tokens of the checkpoints on this commit'"
+          >
+            <span class="hidden md:inline text-xs text-muted tabular-nums">
+              {{ commitTokens(row.commit).estimated ? '~' : '' }}{{ formatTokenCount(commitTokens(row.commit).tokens) }} tok
+            </span>
+          </UTooltip>
         </div>
 
         <span class="hidden lg:block w-32 shrink-0 truncate text-xs text-muted">{{ row.commit.authorName }}</span>

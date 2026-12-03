@@ -6,9 +6,11 @@ import com.mzfuture.entire.checkpoint.dto.response.CheckpointDTO;
 import com.mzfuture.entire.checkpoint.dto.response.FileHistoryDTO;
 import com.mzfuture.entire.checkpoint.dto.response.FileListDTO;
 import com.mzfuture.entire.checkpoint.entity.Checkpoint;
+import com.mzfuture.entire.checkpoint.entity.CheckpointCommit;
 import com.mzfuture.entire.checkpoint.entity.Session;
 import com.mzfuture.entire.checkpoint.git.CheckpointGitReader;
 import com.mzfuture.entire.checkpoint.mapper.SessionMapper;
+import com.mzfuture.entire.checkpoint.repository.CheckpointCommitRepository;
 import com.mzfuture.entire.checkpoint.repository.CheckpointRepository;
 import com.mzfuture.entire.checkpoint.repository.SessionRepository;
 import com.mzfuture.entire.checkpoint.service.CheckpointService;
@@ -43,6 +45,7 @@ public class FileHistoryServiceImpl implements FileHistoryService {
 
     private final CheckpointGitReader gitReader;
     private final CheckpointRepository checkpointRepository;
+    private final CheckpointCommitRepository checkpointCommitRepository;
     private final SessionRepository sessionRepository;
     private final SessionMapper sessionMapper;
     private final CheckpointService checkpointService;
@@ -52,11 +55,13 @@ public class FileHistoryServiceImpl implements FileHistoryService {
 
     public FileHistoryServiceImpl(CheckpointGitReader gitReader,
                                   CheckpointRepository checkpointRepository,
+                                  CheckpointCommitRepository checkpointCommitRepository,
                                   SessionRepository sessionRepository,
                                   SessionMapper sessionMapper,
                                   CheckpointService checkpointService) {
         this.gitReader = gitReader;
         this.checkpointRepository = checkpointRepository;
+        this.checkpointCommitRepository = checkpointCommitRepository;
         this.sessionRepository = sessionRepository;
         this.sessionMapper = sessionMapper;
         this.checkpointService = checkpointService;
@@ -170,45 +175,58 @@ public class FileHistoryServiceImpl implements FileHistoryService {
             blame = effectiveBranch == null ? null
                     : gitReader.blame(repoId, effectiveBranch, path, MAX_BLAME_LINES).orElse(null);
         }
+        // Checkpoint each blamed commit is credited to. A commit can carry several checkpoints (squashed or
+        // regrouped commits, squash merges); git cannot tell which of them wrote a given line, so the line goes to
+        // the latest of those whose sessions touched the file, and the others are listed with it.
         Map<String, Checkpoint> checkpointByCommit = new HashMap<>();
+        Map<String, List<Checkpoint>> sharedByCommit = new HashMap<>();
         if (blame != null) {
             dto.setExistsAtHead(true);
             dto.setHeadSha(blame.headSha());
             dto.setBinary(blame.binary());
             dto.setTruncated(blame.truncated());
-            Set<String> shas = blame.lines().stream().map(CheckpointGitReader.BlameLine::commitSha)
-                    .filter(Objects::nonNull).collect(Collectors.toSet());
-            if (!shas.isEmpty()) {
-                for (Checkpoint c : checkpointRepository.findByRepoIdAndCommitShaIn(repoId, shas)) {
-                    checkpointByCommit.put(c.getCommitSha(), c);
-                }
-            }
-            // Commits whose SHA is not the one recorded for the checkpoint but that carry its
-            // Entire-Checkpoint trailer: squash merges, rebases, cherry-picks
-            Map<String, String> trailerBySha = new HashMap<>();
+            Map<String, List<String>> trailersBySha = new HashMap<>();
             for (CheckpointGitReader.BlameLine bl : blame.lines()) {
-                if (bl.commitSha() != null && bl.checkpointTrailer() != null && !checkpointByCommit.containsKey(bl.commitSha())) {
-                    trailerBySha.put(bl.commitSha(), bl.checkpointTrailer());
+                if (bl.commitSha() != null) {
+                    trailersBySha.putIfAbsent(bl.commitSha(), bl.checkpointIds());
                 }
             }
-            if (!trailerBySha.isEmpty()) {
-                Map<String, Checkpoint> byCheckpointId = new HashMap<>();
-                for (Checkpoint c : checkpointRepository.findByRepoIdAndCheckpointIdIn(repoId, new HashSet<>(trailerBySha.values()))) {
-                    byCheckpointId.put(c.getCheckpointId(), c);
+            Map<String, Map<Long, Checkpoint>> candidates = checkpointsByCommit(repoId, trailersBySha);
+            Map<Long, Long> recency = new HashMap<>();
+            for (Session s : repoSessions) {
+                if (s.getSessionCreatedAt() != null) {
+                    recency.merge(s.getCheckpointId(), s.getSessionCreatedAt(), Math::max);
                 }
-                trailerBySha.forEach((sha, id) -> {
-                    Checkpoint c = byCheckpointId.get(id);
-                    if (c != null) {
-                        checkpointByCommit.put(sha, c);
-                    }
-                });
             }
+            Set<Long> touchingCheckpointIds = new HashSet<>();
+            for (Session s : repoSessions) {
+                if (touchingSessionIds.contains(s.getId())) {
+                    touchingCheckpointIds.add(s.getCheckpointId());
+                }
+            }
+            candidates.forEach((sha, byId) -> {
+                List<Checkpoint> pool = byId.values().stream().filter(c -> touchingCheckpointIds.contains(c.getId())).toList();
+                if (pool.isEmpty()) {
+                    pool = List.copyOf(byId.values());
+                }
+                List<Checkpoint> ordered = pool.stream()
+                        .sorted(Comparator.comparing((Checkpoint c) -> recency.getOrDefault(c.getId(), 0L))
+                                .thenComparing(Checkpoint::getCheckpointId)
+                                .reversed())
+                        .toList();
+                checkpointByCommit.put(sha, ordered.get(0));
+                if (ordered.size() > 1) {
+                    sharedByCommit.put(sha, ordered.subList(1, ordered.size()));
+                }
+            });
         }
 
         // For each blamed checkpoint, the session the lines are attributed to:
         // the last session that lists the file, else the last session of the checkpoint.
         Map<Long, Session> attributedSession = new HashMap<>();
-        for (Checkpoint c : checkpointByCommit.values()) {
+        List<Checkpoint> blamed = new ArrayList<>(checkpointByCommit.values());
+        sharedByCommit.values().forEach(blamed::addAll);
+        for (Checkpoint c : blamed) {
             List<Session> sessions = sessionsByCheckpoint.getOrDefault(c.getId(), List.of());
             Session pick = null;
             for (Session s : sessions) {
@@ -240,6 +258,8 @@ public class FileHistoryServiceImpl implements FileHistoryService {
                 if (c != null) {
                     checkpointLines++;
                     line.setCheckpointId(c.getId());
+                    line.setSharedCheckpointIds(sharedByCommit.getOrDefault(bl.commitSha(), List.of()).stream()
+                            .map(Checkpoint::getId).toList());
                     Session s = attributedSession.get(c.getId());
                     line.setSessionId(s != null ? s.getId() : null);
                     linesPerKey.merge(s != null ? s.getId() : -c.getId(), 1, Integer::sum);
@@ -252,6 +272,7 @@ public class FileHistoryServiceImpl implements FileHistoryService {
 
         // 3) Session list = sessions listing the file ∪ sessions/checkpoints that own current lines
         Set<Long> checkpointIds = new HashSet<>(checkpointByCommit.values().stream().map(Checkpoint::getId).toList());
+        sharedByCommit.values().forEach(shared -> shared.forEach(c -> checkpointIds.add(c.getId())));
         for (Session s : repoSessions) {
             if (touchingSessionIds.contains(s.getId())) {
                 checkpointIds.add(s.getCheckpointId());
@@ -286,6 +307,49 @@ public class FileHistoryServiceImpl implements FileHistoryService {
                 .thenComparing(r -> r.getSession() != null ? r.getSession().getSessionIndex() : 0));
         dto.setSessions(rows);
         return dto;
+    }
+
+    /// Checkpoints linked to each commit: recorded by sync (every one, a commit can carry several), else named by
+    /// the commit's Entire-Checkpoint trailers (commits made or rewritten since the last sync)
+    /// @param trailersBySha the commits, each with its trailer checkpoint ids
+    private Map<String, Map<Long, Checkpoint>> checkpointsByCommit(Long repoId, Map<String, List<String>> trailersBySha) {
+        Map<String, Map<Long, Checkpoint>> result = new HashMap<>();
+        if (trailersBySha.isEmpty()) {
+            return result;
+        }
+        Map<String, Set<Long>> linkedIdsBySha = new HashMap<>();
+        for (CheckpointCommit link : checkpointCommitRepository.findByRepoIdAndCommitShaIn(repoId, trailersBySha.keySet())) {
+            linkedIdsBySha.computeIfAbsent(link.getCommitSha(), k -> new HashSet<>()).add(link.getCheckpointId());
+        }
+        Set<Long> linkedIds = new HashSet<>();
+        linkedIdsBySha.values().forEach(linkedIds::addAll);
+        Map<Long, Checkpoint> byId = new HashMap<>();
+        checkpointRepository.findAllById(linkedIds).forEach(c -> byId.put(c.getId(), c));
+        linkedIdsBySha.forEach((sha, ids) -> ids.forEach(id -> {
+            Checkpoint c = byId.get(id);
+            if (c != null) {
+                result.computeIfAbsent(sha, k -> new LinkedHashMap<>()).put(c.getId(), c);
+            }
+        }));
+        // Checkpoints synced before commit links were recorded only have their own commit SHA
+        for (Checkpoint c : checkpointRepository.findByRepoIdAndCommitShaIn(repoId, trailersBySha.keySet())) {
+            result.computeIfAbsent(c.getCommitSha(), k -> new LinkedHashMap<>()).put(c.getId(), c);
+        }
+        Set<String> trailerIds = new HashSet<>();
+        trailersBySha.values().forEach(trailerIds::addAll);
+        if (!trailerIds.isEmpty()) {
+            Map<String, Checkpoint> byCheckpointId = new HashMap<>();
+            for (Checkpoint c : checkpointRepository.findByRepoIdAndCheckpointIdIn(repoId, trailerIds)) {
+                byCheckpointId.put(c.getCheckpointId(), c);
+            }
+            trailersBySha.forEach((sha, ids) -> ids.forEach(id -> {
+                Checkpoint c = byCheckpointId.get(id);
+                if (c != null) {
+                    result.computeIfAbsent(sha, k -> new LinkedHashMap<>()).put(c.getId(), c);
+                }
+            }));
+        }
+        return result;
     }
 
     private FileHistoryDTO.FileSessionDTO row(CheckpointDTO checkpoint, Session session, boolean touched, int currentLines) {

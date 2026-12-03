@@ -48,6 +48,26 @@ public class CheckpointMetadataParser {
         }
     }
 
+    /// Paths in "files_touched": the files the checkpoint's sessions changed
+    public List<String> parseFilesTouched(String json) {
+        try {
+            JsonNode files = objectMapper.readTree(json).get("files_touched");
+            if (files == null || !files.isArray()) {
+                return Collections.emptyList();
+            }
+            List<String> paths = new ArrayList<>();
+            files.forEach(n -> {
+                if (n.isTextual() && !n.asText().isBlank()) {
+                    paths.add(n.asText());
+                }
+            });
+            return paths;
+        } catch (Exception e) {
+            log.debug("Parse files touched failed: {}", e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
     /// SHAs in "linked_commits" (CLI 0.13+): commits the checkpoint belongs to, also when they carry no trailer
     public List<String> parseLinkedCommitShas(String json) {
         try {

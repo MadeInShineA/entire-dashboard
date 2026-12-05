@@ -1,0 +1,33 @@
+Make the changes markdown summary have a table per invention with the english and french version, make it easyer to read and remove any emoji other than the cros check and empty rectangle. Alsowith its review status: ✅ accepted · ❌ rejected · ⬜ not reviewed yet. commit push and update the example branche (some db updates were already)
+
+---
+
+Why is there no french here ? [Image #2] Can you also change the generated change list by ordering them based on the status, Accepted, Rejected, TODO with a section for each and a table of content that points to the section ?
+
+---
+
+What does npm run apply on the example branch ? dont run it just tell me
+
+---
+
+I merged the workflow PR into main should I rebase the example branch
+
+---
+
+Yes please do so
+
+---
+
+Can you remove the checkpoints assigned to the example update branch ?
+
+---
+
+Yes please remove the checkpoint from the example branch commit messages
+
+---
+
+Why does the dashboard still show [Image #4]
+
+---
+
+Please fix the dashboard directly, commit tag push! (also update the docker compose image to the new tag) don0t do anything else

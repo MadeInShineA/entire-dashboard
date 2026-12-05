@@ -24,4 +24,9 @@ public interface CheckpointCommitRepository extends JpaRepository<CheckpointComm
     @Modifying
     @Query("DELETE FROM CheckpointCommit cc WHERE cc.checkpointId = :checkpointId")
     int deleteByCheckpointId(@Param("checkpointId") Long checkpointId);
+
+    /// Forget the links of several checkpoints (Checkpoint.id)
+    @Modifying
+    @Query("DELETE FROM CheckpointCommit cc WHERE cc.checkpointId IN :checkpointIds")
+    int deleteByCheckpointIdIn(@Param("checkpointIds") Collection<Long> checkpointIds);
 }

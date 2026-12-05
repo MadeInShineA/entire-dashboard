@@ -41,4 +41,9 @@ public interface SessionRepository extends JpaRepository<Session, Long> {
     List<Object[]> sumByCheckpointCommittedBetween(
             @org.springframework.data.repository.query.Param("start") Long start,
             @org.springframework.data.repository.query.Param("end") Long end);
+
+    /// Delete the sessions of several checkpoints (Checkpoint.id)
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query("DELETE FROM Session s WHERE s.checkpointId IN :checkpointIds")
+    int deleteByCheckpointIdIn(@org.springframework.data.repository.query.Param("checkpointIds") java.util.Collection<Long> checkpointIds);
 }

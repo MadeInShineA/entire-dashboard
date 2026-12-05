@@ -69,6 +69,8 @@ class CheckpointSyncMultiCheckpointTest {
     private final List<CheckpointCommit> links = new ArrayList<>();
     private final Map<String, CheckpointSyncState> states = new HashMap<>();
     private final AtomicLong ids = new AtomicLong();
+    /// Checkpoint.id values whose sessions were deleted
+    private final List<Long> deletedSessionsOf = new ArrayList<>();
 
     @Test
     void sharesSplitCommitsBetweenTheirCheckpointsBeforeAndAfterASquashMerge(@TempDir Path tmp) throws Exception {
@@ -137,6 +139,52 @@ class CheckpointSyncMultiCheckpointTest {
         assertFalse(links.stream().anyMatch(l -> l.getCommitSha().equals(tool.getName())));
     }
 
+    @Test
+    void removesCheckpointsDeletedOnTheRemote(@TempDir Path tmp) throws Exception {
+        File repoDir = tmp.resolve("data/1").toFile();
+        Path root = repoDir.toPath();
+        try (Git git = Git.init().setDirectory(repoDir).setInitialBranch("main").call()) {
+            Files.writeString(root.resolve("README.md"), "hello\n");
+            git.add().addFilepattern(".").call();
+            commit(git, "init");
+            Files.writeString(root.resolve("tool.mjs"), "1\n2\n");
+            git.add().addFilepattern(".").call();
+            commit(git, "feat: tool\n\nEntire-Checkpoint: " + A + "\nEntire-Checkpoint: " + B);
+            Files.writeString(root.resolve("ui.vue"), "a\n");
+            git.add().addFilepattern(".").call();
+            commit(git, "feat: ui\n\nEntire-Checkpoint: " + C);
+            writeCheckpoint(git.getRepository(), A, "tool.mjs");
+            writeCheckpoint(git.getRepository(), B, "tool.mjs");
+            writeCheckpoint(git.getRepository(), C, "ui.vue");
+        }
+        CheckpointSyncServiceImpl sync = service(tmp);
+        sync.syncRepo(1L, true);
+        assertEquals(Set.of(A, B, C), checkpoints.keySet());
+        assertLines(A, 1);
+        Long removedId = checkpoints.get(B).getId();
+
+        // A checkpoint stored by the legacy CLI (12-char id, no ref) is kept
+        Checkpoint legacy = new Checkpoint();
+        legacy.setId(ids.incrementAndGet());
+        legacy.setRepoId(1L);
+        legacy.setCheckpointId("a1b2c3d4e5f6");
+        checkpoints.put(legacy.getCheckpointId(), legacy);
+
+        // entire checkpoint delete B: the pruning fetch removes its ref from the local clone
+        try (Git git = Git.open(repoDir)) {
+            RefUpdate ru = git.getRepository().updateRef(CheckpointGitReader.CHECKPOINT_REFS_PREFIX + B.substring(24) + "/" + B);
+            ru.setForceUpdate(true);
+            ru.delete();
+        }
+        sync.syncRepo(1L, false);
+
+        assertEquals(Set.of(A, C, "a1b2c3d4e5f6"), checkpoints.keySet());
+        assertFalse(links.stream().anyMatch(l -> l.getCheckpointId().equals(removedId)));
+        assertEquals(List.of(removedId), deletedSessionsOf);
+        // The commit B shared with A is now A's alone
+        assertLines(A, 2);
+    }
+
     private void assertLines(String checkpointId, int additions) {
         Checkpoint c = checkpoints.get(checkpointId);
         assertEquals(additions, c.getAdditions(), checkpointId + " additions");
@@ -203,7 +251,20 @@ class CheckpointSyncMultiCheckpointTest {
             return c;
         });
 
+        when(checkpointRepository.findByRepoId(anyLong())).thenAnswer(inv -> new ArrayList<>(checkpoints.values()));
+        org.mockito.Mockito.doAnswer(inv -> {
+            java.util.Collection<Long> gone = inv.getArgument(0);
+            checkpoints.values().removeIf(c -> gone.contains(c.getId()));
+            return null;
+        }).when(checkpointRepository).deleteAllByIdInBatch(any());
+
         CheckpointCommitRepository commitRepository = mock(CheckpointCommitRepository.class);
+        when(commitRepository.deleteByCheckpointIdIn(any())).thenAnswer(inv -> {
+            java.util.Collection<Long> gone = inv.getArgument(0);
+            int before = links.size();
+            links.removeIf(l -> gone.contains(l.getCheckpointId()));
+            return before - links.size();
+        });
         when(commitRepository.findByCheckpointId(anyLong())).thenAnswer(inv -> links.stream()
                 .filter(l -> l.getCheckpointId().equals(inv.getArgument(0))).toList());
         when(commitRepository.deleteByCheckpointId(anyLong())).thenAnswer(inv -> {
@@ -232,8 +293,15 @@ class CheckpointSyncMultiCheckpointTest {
             return null;
         }).when(stateRepository).deleteAll(any());
 
+        SessionRepository sessionRepository = mock(SessionRepository.class);
+        when(sessionRepository.deleteByCheckpointIdIn(any())).thenAnswer(inv -> {
+            java.util.Collection<Long> gone = inv.getArgument(0);
+            deletedSessionsOf.addAll(gone);
+            return gone.size();
+        });
+
         return new CheckpointSyncServiceImpl(repoRepository, stateRepository, checkpointRepository, commitRepository,
-                mock(SessionRepository.class), gitSyncService, gitReader, new CheckpointMetadataParser(),
+                sessionRepository, gitSyncService, gitReader, new CheckpointMetadataParser(),
                 new SessionMetadataParser(), new CheckpointSyncProperties(),
                 mock(com.mzfuture.entire.checkpoint.service.SessionService.class));
     }

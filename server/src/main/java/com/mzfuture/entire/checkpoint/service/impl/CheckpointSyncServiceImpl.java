@@ -135,6 +135,11 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             throw Errors.INTERNAL_ERROR.toException(
                     "Checkpoint data was found on the remote but could not be read after fetching");
         }
+        // The fetch above prunes: a checkpoint deleted upstream (entire checkpoint delete) has lost its ref.
+        // The checkpoints it shared commits with get its share of their lines: walk everything again.
+        if (pruneDeletedCheckpoints(repoId, checkpointRefs.keySet())) {
+            fullScan = true;
+        }
 
         List<String> contentBranches = gitReader.listLocalBranchNames(repoId);
         if (contentBranches.isEmpty()) {
@@ -365,6 +370,31 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
     }
 
     /// Wrap a sync step failure, keeping its status/code (e.g. GIT_REMOTE_ERROR) and masking any token
+    /// Removes the checkpoints of a repository whose ref no longer exists on the remote, with their sessions and
+    /// commit links. Checkpoints with a legacy 12-char id came from the entire/checkpoints/v1 branch, which is no
+    /// longer read: they never have a ref and are kept.
+    ///
+    /// @param refIds ids of the checkpoints that still have a ref after the pruning fetch (never empty)
+    /// @return whether any checkpoint was removed
+    private boolean pruneDeletedCheckpoints(Long repoId, Set<String> refIds) {
+        List<Long> gone = checkpointRepository.findByRepoId(repoId).stream()
+                .filter(c -> c.getCheckpointId() != null && c.getCheckpointId().length() > LEGACY_ID_LENGTH)
+                .filter(c -> !refIds.contains(c.getCheckpointId()))
+                .map(Checkpoint::getId)
+                .toList();
+        if (gone.isEmpty()) {
+            return false;
+        }
+        sessionRepository.deleteByCheckpointIdIn(gone);
+        checkpointCommitRepository.deleteByCheckpointIdIn(gone);
+        checkpointRepository.deleteAllByIdInBatch(gone);
+        log.info("Checkpoint sync: removed {} checkpoint(s) deleted on the remote, repoId={}", gone.size(), repoId);
+        return true;
+    }
+
+    /// Length of the checkpoint ids of the legacy Entire CLI (12-char hex)
+    private static final int LEGACY_ID_LENGTH = 12;
+
     private static AppException failure(String step, Exception e) {
         String message = step + ": " + SecretMasker.mask(e.getMessage());
         if (e instanceof AppException app) {

@@ -62,6 +62,16 @@ The overview was rebuilt around the data Entire CLI 0.13.2+ actually records.
 - **Accessible by design**: every chart has a table view, agents are told apart by shape as well as color, and the
   palette is validated for color-vision deficiencies in both light and dark mode.
 
+### Sessions
+
+A **Sessions** page lists each conversation with an agent once, however many checkpoints were saved during it.
+
+- The session panel shows the complete first prompt, the files with their changed lines, every commit with the
+  checkpoints and prompts behind it, and the whole conversation.
+- **Show session** in the checkpoint panel opens the session a checkpoint belongs to.
+- The **Tree** and **Files** pages can show sessions (default) or checkpoints.
+- Sessions and checkpoints recorded without any reply of the agent are marked **Incomplete**.
+
 ### Line-by-line file attribution
 
 <p align="center">
@@ -75,8 +85,10 @@ number of sessions involved.
   (attributed through the commit that last changed the line, using Git blame).
 - **Click any line** to highlight everything that session wrote and open a card with its prompt, commit, number of
   lines in the file, and arrows to jump between its blocks.
-- From the card, **Open conversation** shows the session's full transcript. The session list opens the session's
-  diff of that file.
+- From the card, **Open conversation** shows the conversation of the checkpoint that wrote the line.
+- **Squash merges** are traced back to the original commits of their GitHub pull request, so each line still goes to the
+  checkpoint that wrote it. This needs the pull request number GitHub adds to the title (`(#8)`) and a branch that was up
+  to date with its base when it was merged. Otherwise, lines are attributed among all the checkpoints of the squash merge.
 
 ### Readable session transcripts
 
@@ -87,6 +99,7 @@ number of sessions involved.
 - Tool calls are shown as cards with their command or file and their output; failed calls are flagged.
 - `Edit`, `MultiEdit`, `Write` and Codex `apply_patch` calls render as inline diffs, with links to the file's
   session diff and to the Files page.
+- Files changed through shell commands instead of an edit tool are listed too, with their changes from the commit.
 - Codex transcripts are cleaned up (duplicate events and injected context removed) and rendered like Claude Code's.
 
 ### Support for current Entire CLI releases

@@ -36,6 +36,8 @@ export interface FileLine {
   number: number
   content: string
   commitSha: string | null
+  /** Commit of the pull request the line comes from, when commitSha is its squash merge */
+  originalCommitSha?: string | null
   authorName: string | null
   commitTime: number
   /** Checkpoint.id (DB) of the commit that last changed the line, null if not an AI checkpoint commit */

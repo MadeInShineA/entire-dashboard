@@ -50,4 +50,17 @@ class CommitLineSplitterTest {
         assertEquals(stats(3, 2), shares.get("C"));
         assertTrue(CommitLineSplitter.split(files, List.of(), Map.of()).isEmpty());
     }
+
+    @Test
+    void sharesASquashMergeLikeItsOriginalCommits() {
+        var squash = Map.of("a", new CheckpointGitReader.LineStats(10, 1), "moved", new CheckpointGitReader.LineStats(4, 0));
+        var originals = List.of(
+                new CommitLineSplitter.Original(Map.of("a", new CheckpointGitReader.LineStats(12, 0)), List.of("A")),
+                new CommitLineSplitter.Original(Map.of("a", new CheckpointGitReader.LineStats(4, 6)), List.of("B")),
+                new CommitLineSplitter.Original(Map.of("a", new CheckpointGitReader.LineStats(4, 0)), List.of()));
+        var shares = CommitLineSplitter.splitSquash(squash, List.of("A", "B"), Map.of(), originals);
+        // a: 12, 4 and 4 (nobody) of 20 added lines; moved: in no original commit, shared evenly
+        assertEquals(new CheckpointGitReader.LineStats(6 + 2, 0), shares.get("A"));
+        assertEquals(new CheckpointGitReader.LineStats(2 + 2, 1), shares.get("B"));
+    }
 }

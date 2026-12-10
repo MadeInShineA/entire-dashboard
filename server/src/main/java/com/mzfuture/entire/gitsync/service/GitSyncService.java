@@ -59,6 +59,14 @@ public interface GitSyncService {
     /// @param prefix ref prefix, must end with "/"
     void fetchRefsByPrefix(Long repoId, String prefix);
 
+    /// Fetch the last commit of pull requests, with their history, as refs/pull/<number>/head. The platform keeps them
+    /// after a squash merge, even when the branch is deleted. Numbers that are not pull requests are ignored; does
+    /// nothing on platforms other than GitHub.
+    ///
+    /// @param repoId repository ID
+    /// @param numbers pull request numbers
+    void fetchPullRequestHeads(Long repoId, java.util.Collection<Integer> numbers);
+
     /// Validate access token validity (calls platform API)
     ///
     /// @param params webUrl, platform, accessToken

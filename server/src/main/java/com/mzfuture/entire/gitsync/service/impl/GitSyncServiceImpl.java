@@ -297,6 +297,21 @@ public class GitSyncServiceImpl implements GitSyncService {
         log.debug("refs fetched to latest: repoId={}, refSpec={}", repoId, refSpec);
     }
 
+    @Override
+    public void fetchPullRequestHeads(Long repoId, java.util.Collection<Integer> numbers) {
+        boolean github = repoRepository.findById(repoId).map(r -> r.getPlatform() == RepositoryPlatform.GITHUB).orElse(false);
+        if (!github || numbers.isEmpty()) {
+            return;
+        }
+        String authUrl = buildAuthUrl(repoId);
+        java.util.Set<String> wanted = numbers.stream().map(CheckpointGitReader::pullRequestRef).collect(Collectors.toSet());
+        List<String> refSpecs = gitOperationService.listRemoteRefs(authUrl, "refs/pull/").stream()
+                .filter(wanted::contains)
+                .map(ref -> "+" + ref + ":" + ref)
+                .toList();
+        gitOperationService.fetchRefSpecs(repoId, authUrl, refSpecs);
+    }
+
     /// Auth URL of the remote holding the checkpoints. Entire CLI can push them to a separate repository
     /// (`checkpoint_remote`); its objects are fetched into the same local clone as the code, so the commit walk
     /// and the checkpoint reads keep working on one repository.

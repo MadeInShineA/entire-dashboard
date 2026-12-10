@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
@@ -180,13 +181,15 @@ public class FileHistoryServiceImpl implements FileHistoryService {
         // the latest of those whose sessions touched the file, and the others are listed with it.
         Map<String, Checkpoint> checkpointByCommit = new HashMap<>();
         Map<String, List<Checkpoint>> sharedByCommit = new HashMap<>();
+        // Each line as it was in the original commits: differs from the blame for lines of a squash merge
+        List<CheckpointGitReader.BlameLine> origins = blame == null ? List.of() : originalLines(repoId, blame.lines());
         if (blame != null) {
             dto.setExistsAtHead(true);
             dto.setHeadSha(blame.headSha());
             dto.setBinary(blame.binary());
             dto.setTruncated(blame.truncated());
             Map<String, List<String>> trailersBySha = new HashMap<>();
-            for (CheckpointGitReader.BlameLine bl : blame.lines()) {
+            for (CheckpointGitReader.BlameLine bl : origins) {
                 if (bl.commitSha() != null) {
                     trailersBySha.putIfAbsent(bl.commitSha(), bl.checkpointIds());
                 }
@@ -254,11 +257,13 @@ public class FileHistoryServiceImpl implements FileHistoryService {
                 line.setCommitSha(bl.commitSha());
                 line.setAuthorName(bl.authorName());
                 line.setCommitTime(bl.commitTime());
-                Checkpoint c = bl.commitSha() != null ? checkpointByCommit.get(bl.commitSha()) : null;
+                String originSha = origins.get(line.getNumber() - 1).commitSha();
+                line.setOriginalCommitSha(java.util.Objects.equals(originSha, bl.commitSha()) ? null : originSha);
+                Checkpoint c = originSha != null ? checkpointByCommit.get(originSha) : null;
                 if (c != null) {
                     checkpointLines++;
                     line.setCheckpointId(c.getId());
-                    line.setSharedCheckpointIds(sharedByCommit.getOrDefault(bl.commitSha(), List.of()).stream()
+                    line.setSharedCheckpointIds(sharedByCommit.getOrDefault(originSha, List.of()).stream()
                             .map(Checkpoint::getId).toList());
                     Session s = attributedSession.get(c.getId());
                     line.setSessionId(s != null ? s.getId() : null);
@@ -309,6 +314,36 @@ public class FileHistoryServiceImpl implements FileHistoryService {
                 .thenComparing(r -> r.getSession() != null ? r.getSession().getSessionIndex() : 0));
         dto.setSessions(rows);
         return dto;
+    }
+
+    /// Traces the lines of squash merges back to the commits of their pull request: the pull request ended with the same
+    /// files, so each line is at the same place there. The line can turn out to be older than the pull request, possibly
+    /// from another squash merge, which is then traced too. Other lines are returned as they are.
+    private List<CheckpointGitReader.BlameLine> originalLines(Long repoId, List<CheckpointGitReader.BlameLine> lines) {
+        Map<String, Optional<CheckpointGitReader.SquashedPullRequest>> pullRequests = new HashMap<>();
+        Map<String, List<CheckpointGitReader.BlameLine>> blames = new HashMap<>();
+        List<CheckpointGitReader.BlameLine> result = new ArrayList<>(lines.size());
+        for (CheckpointGitReader.BlameLine line : lines) {
+            CheckpointGitReader.BlameLine current = line;
+            // A pull request's history never contains its own squash merge, so this ends
+            while (current.commitSha() != null) {
+                CheckpointGitReader.SquashedPullRequest pr = pullRequests.computeIfAbsent(current.commitSha(),
+                        sha -> gitReader.findSquashedPullRequest(repoId, sha)).orElse(null);
+                if (pr == null) {
+                    break;
+                }
+                String path = current.sourcePath();
+                List<CheckpointGitReader.BlameLine> there = blames.computeIfAbsent(pr.headSha() + ":" + path,
+                        k -> gitReader.blameAtCommit(repoId, pr.headSha(), path, Integer.MAX_VALUE)
+                                .map(CheckpointGitReader.BlameData::lines).orElse(List.of()));
+                if (current.sourceLine() >= there.size()) {
+                    break;
+                }
+                current = there.get(current.sourceLine());
+            }
+            result.add(current);
+        }
+        return result;
     }
 
     /// Checkpoints linked to each commit: recorded by sync (every one, a commit can carry several), else named by

@@ -54,8 +54,9 @@ function gutterLabel(row: Row): string {
 function hoverText(row: Row): string {
   const when = row.line.commitTime ? formatDate(new Date(row.line.commitTime), 'YYYY-MM-DD HH:mm') : ''
   const base = `${row.line.commitSha?.slice(0, 7) ?? ''} · ${row.line.authorName ?? ''} · ${when}`
-  if (row.key == null) return `${base}\nNot linked to an AI checkpoint`
-  return `${props.labelByKey.get(row.key) ?? ''} · ${base}\nClick to show the session`
+  const original = row.line.originalCommitSha ? `\nOriginal commit in the pull request: ${row.line.originalCommitSha.slice(0, 7)}` : ''
+  if (row.key == null) return `${base}${original}\nNot linked to an AI checkpoint`
+  return `${props.labelByKey.get(row.key) ?? ''} · ${base}${original}\nClick to show the session`
 }
 
 // ---- peek ------------------------------------------------------------------

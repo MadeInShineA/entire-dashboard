@@ -75,6 +75,9 @@ public class FileHistoryDTO {
         @Schema(description = "Commit that last changed this line")
         private String commitSha;
 
+        @Schema(description = "Commit of the pull request the line comes from, when commitSha is its squash merge; else null")
+        private String originalCommitSha;
+
         @Schema(description = "Author of that commit")
         private String authorName;
 

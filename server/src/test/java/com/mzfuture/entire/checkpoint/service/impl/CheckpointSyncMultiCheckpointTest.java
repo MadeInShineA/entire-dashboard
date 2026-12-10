@@ -226,6 +226,54 @@ class CheckpointSyncMultiCheckpointTest {
         }
     }
 
+    /// A squash merge whose pull request is known: each checkpoint keeps the lines and files of its own commits, also
+    /// one linked by SHA only, and the lines of a commit without a checkpoint go to nobody
+    @Test
+    void creditsASquashMergeThroughItsPullRequest(@TempDir Path tmp) throws Exception {
+        File repoDir = tmp.resolve("data/1").toFile();
+        Path root = repoDir.toPath();
+        RevCommit byHand;
+        RevCommit squash;
+        try (Git git = Git.init().setDirectory(repoDir).setInitialBranch("main").call()) {
+            Files.writeString(root.resolve("README.md"), "hello\n");
+            git.add().addFilepattern(".").call();
+            commit(git, "init");
+            git.checkout().setCreateBranch(true).setName("feature").call();
+            Files.writeString(root.resolve("ui.vue"), "a\nb\nc\n");
+            git.add().addFilepattern(".").call();
+            commit(git, "ui\n\nEntire-Checkpoint: " + A);
+            Files.writeString(root.resolve("ui.vue"), "a\nb\nc\nd\n");
+            git.add().addFilepattern(".").call();
+            RevCommit linkedOnly = commit(git, "more ui");
+            Files.writeString(root.resolve("ui.vue"), "a\nb\nc\nd\ne\nf\n");
+            git.add().addFilepattern(".").call();
+            byHand = commit(git, "by hand");
+            writeCheckpoint(git.getRepository(), A);
+            writeLinkedCheckpoint(git.getRepository(), B, linkedOnly.getName());
+
+            git.checkout().setName("main").call();
+            Files.writeString(root.resolve("ui.vue"), "a\nb\nc\nd\ne\nf\n");
+            git.add().addFilepattern(".").call();
+            squash = commit(git, "Add the UI (#8)\n\nEntire-Checkpoint: " + A);
+            RefUpdate pr = git.getRepository().updateRef("refs/pull/8/head");
+            pr.setNewObjectId(byHand);
+            pr.update();
+            git.branchDelete().setBranchNames("feature").setForce(true).call();
+        }
+        CheckpointSyncServiceImpl sync = service(tmp);
+        for (int i = 0; i < 2; i++) {
+            sync.syncRepo(1L, true);
+            assertEquals(Set.of(A, B), checkpoints.keySet());
+            assertLines(A, 3);
+            assertLines(B, 1);
+            assertFiles(A, "ui.vue");
+            assertFiles(B, "ui.vue");
+            checkpoints.values().forEach(c -> assertEquals(squash.getName(), c.getCommitSha()));
+            // The original commits are kept, off the branch
+            assertEquals(2, links.stream().filter(l -> !l.getOnBranch()).count());
+        }
+    }
+
     private void assertFiles(String checkpointId, String... files) throws Exception {
         Checkpoint c = checkpoints.get(checkpointId);
         assertEquals(files.length, c.getFilesTouched(), checkpointId + " files");
@@ -250,11 +298,19 @@ class CheckpointSyncMultiCheckpointTest {
         return git.commit().setMessage(message).setAuthor("t", "t@t").setCommitter("t", "t@t").call();
     }
 
+    private static void writeLinkedCheckpoint(Repository repo, String id, String commitSha) throws Exception {
+        writeCheckpoint(repo, id, "\"linked_commits\":[{\"sha\":\"" + commitSha + "\"}],", new String[0]);
+    }
+
     private static void writeCheckpoint(Repository repo, String id, String... filesTouched) throws Exception {
+        writeCheckpoint(repo, id, "", filesTouched);
+    }
+
+    private static void writeCheckpoint(Repository repo, String id, String extraJson, String[] filesTouched) throws Exception {
         String files = java.util.Arrays.stream(filesTouched).map(f -> "\"" + f + "\"").collect(Collectors.joining(","));
         try (ObjectInserter ins = repo.newObjectInserter()) {
             ObjectId meta = ins.insert(Constants.OBJ_BLOB,
-                    ("{\"checkpoint_id\":\"" + id + "\",\"files_touched\":[" + files + "],\"sessions\":[{\"metadata\":\"/0/metadata.json\"}]}")
+                    ("{\"checkpoint_id\":\"" + id + "\"," + extraJson + "\"files_touched\":[" + files + "],\"sessions\":[{\"metadata\":\"/0/metadata.json\"}]}")
                             .getBytes(StandardCharsets.UTF_8));
             ObjectId sessionMeta = ins.insert(Constants.OBJ_BLOB,
                     ("{\"session_id\":\"s\",\"files_touched\":[" + files + "]}").getBytes(StandardCharsets.UTF_8));

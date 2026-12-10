@@ -116,10 +116,17 @@ public class SessionSearchService {
         Map<String, Long> lastCheckpoint = new TreeMap<>();
         saves.forEach(s -> FilesTouched.parse(s.getFilesTouchedJson()).forEach(path -> lastCheckpoint.put(path, s.getCheckpointId())));
 
+        // Squash merges: the commits they absorbed, which tell whose lines are whose
+        Map<String, List<String>> originalsBySha = new HashMap<>();
+        commits.forEach(c -> gitReader.findSquashedPullRequest(repoId, c.getSha()).ifPresent(pr ->
+                originalsBySha.put(c.getSha(), pr.commits().stream().map(CheckpointGitReader.CommitInfo::commitSha).toList())));
+        List<String> shas = new ArrayList<>(commits.stream().map(SessionSummaryDTO.Commit::getSha).toList());
+        originalsBySha.values().forEach(shas::addAll);
+
         Map<String, List<String>> sharersBySha = new HashMap<>();
         Set<Long> sharerIds = new HashSet<>();
         if (!commits.isEmpty()) {
-            checkpointCommitRepository.findByRepoIdAndCommitShaIn(repoId, commits.stream().map(SessionSummaryDTO.Commit::getSha).toList())
+            checkpointCommitRepository.findByRepoIdAndCommitShaIn(repoId, shas)
                     .stream().sorted(Comparator.comparing(CheckpointCommit::getCheckpointId))
                     .forEach(link -> {
                         sharersBySha.computeIfAbsent(link.getCommitSha(), k -> new ArrayList<>()).add(link.getCheckpointId().toString());
@@ -137,12 +144,19 @@ public class SessionSearchService {
         for (SessionSummaryDTO.Commit commit : commits) {
             List<String> own = commit.getShares().stream().map(share -> share.checkpointId().toString()).toList();
             List<String> sharers = sharersBySha.getOrDefault(commit.getSha(), own);
+            List<CommitLineSplitter.Original> originals = originalsBySha.getOrDefault(commit.getSha(), List.of()).stream()
+                    .map(sha -> new CommitLineSplitter.Original(gitReader.getCommitFileLineStats(repoId, sha).orElse(Map.of()),
+                            sharersBySha.getOrDefault(sha, List.of())))
+                    .toList();
             gitReader.getCommitFileLineStats(repoId, commit.getSha()).orElse(Map.of()).forEach((path, stats) -> {
                 if (!lastCheckpoint.containsKey(path)) {
                     return;
                 }
                 int[] total = lines.computeIfAbsent(path, k -> new int[2]);
-                CommitLineSplitter.split(Map.of(path, stats), sharers, touched).forEach((id, share) -> {
+                Map<String, CheckpointGitReader.LineStats> shares = originals.isEmpty()
+                        ? CommitLineSplitter.split(Map.of(path, stats), sharers, touched)
+                        : CommitLineSplitter.splitSquash(Map.of(path, stats), sharers, touched, originals);
+                shares.forEach((id, share) -> {
                     if (own.contains(id)) {
                         total[0] += share.additions();
                         total[1] += share.deletions();

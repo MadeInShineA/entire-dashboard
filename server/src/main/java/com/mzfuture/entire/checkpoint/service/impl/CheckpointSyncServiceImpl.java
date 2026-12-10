@@ -173,6 +173,17 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         }
         Collections.reverse(allCommits);
 
+        // A squash merge mixes the work of all its checkpoints: get the original commits of its pull request
+        Set<Integer> pullRequests = new java.util.TreeSet<>();
+        allCommits.forEach(c -> CheckpointGitReader.pullRequestNumber(c.fullMessage()).ifPresent(pullRequests::add));
+        try {
+            gitSyncService.fetchPullRequestHeads(repoId, pullRequests);
+        } catch (Exception e) {
+            log.error("Checkpoint sync: fetch pull requests failed, repoId={}, error={}", repoId, SecretMasker.mask(e.getMessage()));
+            throw failure("Fetching pull requests failed", e);
+        }
+        Map<String, List<CheckpointGitReader.CommitInfo>> originalsBySha = new HashMap<>();
+
         // Metadata of every checkpoint, read once: linked_commits, files_touched and the checkpoint itself
         Map<String, String> metadataById = new HashMap<>();
         checkpointRefs.forEach((id, refSha) -> CheckpointGitReader.locateCheckpoint(id, checkpointRefs)
@@ -183,7 +194,9 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         Map<String, Set<String>> linkedIdsBySha = new HashMap<>();
         metadataById.forEach((id, json) -> metadataParser.parseLinkedCommitShas(json)
                 .forEach(sha -> linkedIdsBySha.computeIfAbsent(sha, k -> new LinkedHashSet<>()).add(id)));
-        CheckpointLinks links = new CheckpointLinks(linkedIdsBySha, metadataById.keySet());
+        CheckpointLinks links = new CheckpointLinks(linkedIdsBySha, metadataById.keySet(),
+                sha -> originalsBySha.computeIfAbsent(sha, k -> gitReader.findSquashedPullRequest(repoId, k)
+                        .map(CheckpointGitReader.SquashedPullRequest::commits).orElse(List.of())));
 
         // Group the commits by checkpoint. A commit can carry several checkpoints (squashed or regrouped commits,
         // squash merges) and a checkpoint can be on several commits (its work split over several commits, or
@@ -276,7 +289,7 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
                 link.setCommitTime(c.commitTime());
                 link.setOnBranch(onBranch.contains(c.commitSha()));
                 link.setCheckpointCount(Math.max(1, sharers.size()));
-                linkDrafts.add(new LinkDraft(link, sharers));
+                linkDrafts.add(new LinkDraft(link, sharers, links.originalsOf(c)));
             }
 
             String lastSessionPath = metadataParser.getLastSessionMetadataPath(metaJson);
@@ -299,7 +312,8 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         Map<Long, String> branchByCheckpoint = new HashMap<>();
         drafts.forEach((checkpoint, linkDrafts) -> {
             Set<String> changed = new HashSet<>(metadataParser.parseFilesTouched(metadataById.get(checkpoint.getCheckpointId())));
-            linkDrafts.forEach(d -> changed.addAll(gitReader.getChangedPaths(repoId, d.link().getCommitSha())));
+            linkDrafts.forEach(d -> d.sourcesOf(checkpoint.getCheckpointId())
+                    .forEach(source -> changed.addAll(gitReader.getChangedPaths(repoId, source.sha()))));
             changedByCheckpoint.put(checkpoint.getId(), changed);
             branchByCheckpoint.put(checkpoint.getId(), checkpoint.getBranch());
         });
@@ -337,7 +351,7 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             for (LinkDraft d : e.getValue()) {
                 CheckpointCommit link = d.link();
                 CheckpointGitReader.LineStats share = shareOf(repoId, link.getCommitSha(), checkpoint.getCheckpointId(),
-                        d.sharers(), fileStatsBySha, touchedOf);
+                        d.sharers(), d.originals(), fileStatsBySha, touchedOf);
                 link.setAdditions(share != null ? share.additions() : null);
                 link.setDeletions(share != null ? share.deletions() : null);
                 if (share != null && Boolean.TRUE.equals(link.getOnBranch())) {
@@ -356,7 +370,9 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             }
             checkpointRepository.save(checkpoint);
             checkpointCommitRepository.deleteByCheckpointId(checkpoint.getId());
-            checkpointCommitRepository.saveAll(e.getValue().stream().map(LinkDraft::link).toList());
+            List<CheckpointCommit> stored = new ArrayList<>(e.getValue().stream().map(LinkDraft::link).toList());
+            stored.addAll(originalLinks(repoId, checkpoint, e.getValue(), fileStatsBySha, touchedOf));
+            checkpointCommitRepository.saveAll(stored);
         }
         committedFiles.forEach(this::addFilesToSessions);
 
@@ -424,11 +440,26 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
     }
 
     /// Which checkpoints each commit carries: its Entire-Checkpoint trailers, then the checkpoints listing it under
-    /// linked_commits. Only checkpoints whose data was fetched count: a trailer naming a checkpoint that was never
-    /// pushed has nothing to show, and must not take a share of the commit's lines.
-    private record CheckpointLinks(Map<String, Set<String>> linkedIdsBySha, Set<String> knownIds) {
+    /// linked_commits, then for a squash merge those of the commits it absorbed. Only checkpoints whose data was
+    /// fetched count: a trailer naming a checkpoint that was never pushed has nothing to show, and must not take a
+    /// share of the commit's lines.
+    /// @param squashedCommits the commits a squash merge absorbed, by its SHA; empty for other commits
+    private record CheckpointLinks(Map<String, Set<String>> linkedIdsBySha, Set<String> knownIds,
+                                   java.util.function.Function<String, List<CheckpointGitReader.CommitInfo>> squashedCommits) {
 
         List<String> idsOf(CheckpointGitReader.CommitInfo commit) {
+            Set<String> ids = new LinkedHashSet<>(ownIdsOf(commit));
+            originalsOf(commit).forEach(o -> ids.addAll(o.ids()));
+            return List.copyOf(ids);
+        }
+
+        /// The commits a squash merge absorbed, with their checkpoints
+        List<SourceCommit> originalsOf(CheckpointGitReader.CommitInfo commit) {
+            return squashedCommits.apply(commit.commitSha()).stream()
+                    .map(o -> new SourceCommit(o.commitSha(), o.commitTime(), ownIdsOf(o))).toList();
+        }
+
+        private List<String> ownIdsOf(CheckpointGitReader.CommitInfo commit) {
             Set<String> ids = new LinkedHashSet<>(CheckpointTrailer.checkpointIds(commit.fullMessage()));
             ids.addAll(linkedIdsBySha.getOrDefault(commit.commitSha(), Set.of()));
             ids.retainAll(knownIds);
@@ -436,8 +467,48 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         }
     }
 
-    /// A commit link of a checkpoint, before its share of lines is known: sharers are the commit's checkpoints
-    private record LinkDraft(CheckpointCommit link, List<String> sharers) {}
+    /// A commit and the checkpoints it carries
+    private record SourceCommit(String sha, long time, List<String> ids) {}
+
+    /// A commit link of a checkpoint, before its share of lines is known: sharers are the commit's checkpoints,
+    /// originals the commits it absorbed when it is a squash merge whose pull request is known (else empty)
+    private record LinkDraft(CheckpointCommit link, List<String> sharers, List<SourceCommit> originals) {
+
+        /// Where a checkpoint's work is: its original commits in a squash merge, else the commit itself
+        List<SourceCommit> sourcesOf(String checkpointId) {
+            List<SourceCommit> own = originals.stream().filter(o -> o.ids().contains(checkpointId)).toList();
+            return own.isEmpty() ? List.of(new SourceCommit(link.getCommitSha(), 0L, sharers)) : own;
+        }
+    }
+
+    /// Links of a checkpoint to its original commits, when they were squashed. They are on no branch, and only tell
+    /// which checkpoints each line of the squash merge can come from.
+    private List<CheckpointCommit> originalLinks(Long repoId, Checkpoint checkpoint, List<LinkDraft> linkDrafts,
+                                                 Map<String, Map<String, CheckpointGitReader.LineStats>> fileStatsBySha,
+                                                 java.util.function.Function<String, Set<String>> touchedOf) {
+        Set<String> known = new HashSet<>(linkDrafts.stream().map(d -> d.link().getCommitSha()).toList());
+        List<CheckpointCommit> result = new ArrayList<>();
+        for (LinkDraft d : linkDrafts) {
+            for (SourceCommit o : d.originals()) {
+                if (!o.ids().contains(checkpoint.getCheckpointId()) || !known.add(o.sha())) {
+                    continue;
+                }
+                CheckpointGitReader.LineStats share = shareOf(repoId, o.sha(), checkpoint.getCheckpointId(), o.ids(),
+                        List.of(), fileStatsBySha, touchedOf);
+                CheckpointCommit link = new CheckpointCommit();
+                link.setCheckpointId(checkpoint.getId());
+                link.setRepoId(repoId);
+                link.setCommitSha(o.sha());
+                link.setCommitTime(o.time());
+                link.setOnBranch(false);
+                link.setCheckpointCount(o.ids().size());
+                link.setAdditions(share != null ? share.additions() : null);
+                link.setDeletions(share != null ? share.deletions() : null);
+                result.add(link);
+            }
+        }
+        return result;
+    }
 
     /// Files a checkpoint touched: its metadata's files_touched plus its sessions' (which sync completes with the
     /// files their part of the conversation edited)
@@ -461,12 +532,15 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             if (fileStats == null || !Boolean.TRUE.equals(d.link().getOnBranch())) {
                 continue;
             }
-            for (String path : fileStats.keySet()) {
-                boolean alone = d.sharers().stream().allMatch(checkpointId::equals);
-                if (alone || touchedOf.apply(checkpointId).contains(path)
-                        || FilesTouched.names(toolInputs, path)
-                        && d.sharers().stream().noneMatch(id -> touchedOf.apply(id).contains(path))) {
-                    files.add(path);
+            for (SourceCommit source : d.sourcesOf(checkpointId)) {
+                boolean alone = source.ids().stream().allMatch(checkpointId::equals);
+                for (String path : fileStatsBySha.getOrDefault(source.sha(), Map.of()).keySet()) {
+                    // A file changed then restored before the squash merge is not in it
+                    if (fileStats.containsKey(path) && (alone || touchedOf.apply(checkpointId).contains(path)
+                            || FilesTouched.names(toolInputs, path)
+                            && source.ids().stream().noneMatch(id -> touchedOf.apply(id).contains(path)))) {
+                        files.add(path);
+                    }
                 }
             }
         }
@@ -515,22 +589,31 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
     }
 
     /// A checkpoint's share of a commit's changed lines (see CommitLineSplitter), or null if the commit cannot be read
+    /// @param originals the commits it absorbed when it is a squash merge, else empty
     private CheckpointGitReader.LineStats shareOf(Long repoId, String commitSha, String checkpointId, List<String> sharers,
+                                                 List<SourceCommit> originals,
                                                  Map<String, Map<String, CheckpointGitReader.LineStats>> fileStatsBySha,
                                                  java.util.function.Function<String, Set<String>> touchedOf) {
-        Map<String, CheckpointGitReader.LineStats> fileStats = fileStatsBySha.computeIfAbsent(commitSha,
-                sha -> gitReader.getCommitFileLineStats(repoId, sha).orElse(null));
+        java.util.function.Function<String, Map<String, CheckpointGitReader.LineStats>> statsOf = commit ->
+                fileStatsBySha.computeIfAbsent(commit, sha -> gitReader.getCommitFileLineStats(repoId, sha).orElse(null));
+        Map<String, CheckpointGitReader.LineStats> fileStats = statsOf.apply(commitSha);
         if (fileStats == null) {
             return null;
         }
-        if (sharers.size() <= 1) {
+        if (sharers.size() <= 1 && originals.isEmpty()) {
             return CommitLineSplitter.split(fileStats, List.of(checkpointId), Map.of()).get(checkpointId);
         }
         Map<String, Set<String>> touched = new HashMap<>();
         for (String id : sharers) {
             touched.put(id, touchedOf.apply(id));
         }
-        return CommitLineSplitter.split(fileStats, sharers, touched).get(checkpointId);
+        if (originals.isEmpty()) {
+            return CommitLineSplitter.split(fileStats, sharers, touched).get(checkpointId);
+        }
+        List<CommitLineSplitter.Original> parts = originals.stream()
+                .map(o -> new CommitLineSplitter.Original(Optional.ofNullable(statsOf.apply(o.sha())).orElse(Map.of()), o.ids()))
+                .toList();
+        return CommitLineSplitter.splitSquash(fileStats, sharers, touched, parts).get(checkpointId);
     }
 
     private String getLastProcessedCommitSha(Long repoId, String branch) {

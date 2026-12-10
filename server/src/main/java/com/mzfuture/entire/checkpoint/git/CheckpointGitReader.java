@@ -469,7 +469,9 @@ public class CheckpointGitReader {
                         c != null ? c.getName() : null,
                         c != null ? getAuthorName(c) : null,
                         c != null ? toCommitTimeMs(c) : 0L,
-                        trailers));
+                        trailers,
+                        result.getSourcePath(i),
+                        result.getSourceLine(i)));
             }
             return Optional.of(new BlameData(head.getName(), false, total > count, lines));
         } catch (IOException | GitAPIException e) {
@@ -480,7 +482,73 @@ public class CheckpointGitReader {
 
     /// One blamed line: its text and the commit that last changed it (commitSha null if unknown).
     /// checkpointIds are that commit's Entire-Checkpoint ids (several when commits were squashed), empty if none.
-    public record BlameLine(String content, String commitSha, String authorName, long commitTime, List<String> checkpointIds) {}
+    /// sourcePath and sourceLine (0-based) are where the line is in that commit.
+    public record BlameLine(String content, String commitSha, String authorName, long commitTime, List<String> checkpointIds,
+                            String sourcePath, int sourceLine) {}
+
+    /// Number GitHub puts at the end of a squash merge's title: "Add a page (#8)"
+    private static final java.util.regex.Pattern PULL_REQUEST_TITLE = java.util.regex.Pattern.compile("\\(#(\\d{1,9})\\)\\s*$");
+
+    /// Pull request a commit's title says it merged
+    public static Optional<Integer> pullRequestNumber(String fullMessage) {
+        if (fullMessage == null) {
+            return Optional.empty();
+        }
+        java.util.regex.Matcher m = PULL_REQUEST_TITLE.matcher(fullMessage.strip().split("\\R", 2)[0]);
+        return m.find() ? Optional.of(Integer.valueOf(m.group(1))) : Optional.empty();
+    }
+
+    /// Ref GitHub keeps on a pull request's last commit
+    public static String pullRequestRef(int number) {
+        return "refs/pull/" + number + "/head";
+    }
+
+    /// The pull request a squash merge comes from
+    /// @param headSha its last commit, with the same files as the squash merge
+    /// @param commits its commits, latest first, without merges
+    public record SquashedPullRequest(String headSha, List<CommitInfo> commits) {}
+
+    /// The original commits of a squash merge, if its pull request was fetched. Only when the pull request ended with
+    /// exactly the files of the squash merge: otherwise (branch behind its base, files changed while merging) lines
+    /// cannot be traced from one to the other.
+    public Optional<SquashedPullRequest> findSquashedPullRequest(Long repoId, String commitSha) {
+        File repoDir = new File(gitOperationService.getLocalRepositoryPath(repoId));
+        if (commitSha == null || !repoDir.exists() || !new File(repoDir, ".git").exists()) {
+            return Optional.empty();
+        }
+        try (Repository repository = openRepository(repoDir);
+             RevWalk walk = new RevWalk(repository)) {
+            ObjectId squashId = repository.resolve(commitSha + "^{commit}");
+            if (squashId == null) {
+                return Optional.empty();
+            }
+            RevCommit squash = walk.parseCommit(squashId);
+            Optional<Integer> number = pullRequestNumber(squash.getFullMessage());
+            if (squash.getParentCount() != 1 || number.isEmpty()) {
+                return Optional.empty();
+            }
+            Ref ref = repository.exactRef(pullRequestRef(number.get()));
+            if (ref == null) {
+                return Optional.empty();
+            }
+            RevCommit head = walk.parseCommit(ref.getObjectId());
+            if (head.equals(squash) || !head.getTree().equals(squash.getTree())) {
+                return Optional.empty();
+            }
+            walk.markStart(head);
+            walk.markUninteresting(walk.parseCommit(squash.getParent(0)));
+            List<CommitInfo> commits = new ArrayList<>();
+            for (RevCommit c : walk) {
+                if (c.getParentCount() <= 1) {
+                    commits.add(new CommitInfo(c.getName(), c.getFullMessage(), getAuthorName(c), toCommitTimeMs(c)));
+                }
+            }
+            return commits.isEmpty() ? Optional.empty() : Optional.of(new SquashedPullRequest(head.getName(), commits));
+        } catch (IOException e) {
+            log.warn("Read squashed pull request failed: repoId={}, commit={}, error={}", repoId, commitSha, e.getMessage());
+            return Optional.empty();
+        }
+    }
 
     /// Blame of a whole file at a branch head
     public record BlameData(String headSha, boolean binary, boolean truncated, List<BlameLine> lines) {}

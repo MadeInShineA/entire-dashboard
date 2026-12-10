@@ -69,8 +69,11 @@ public class SessionDTO {
     @Schema(description = "Attribution: agent percentage", example = "46.15")
     private BigDecimal agentPercentage;
 
-    @Schema(description = "Prompt preview for list (first line of prompt.txt)", example = "Provide both Chinese and English versions of README")
+    @Schema(description = "Complete prompt the session's part of the conversation opens with", example = "Provide both Chinese and English versions of README")
     private String promptPreview;
+
+    @Schema(description = "The transcript holds prompts but no reply of the agent; null when unknown")
+    private Boolean promptsOnly;
 
     /// Token usage: prompt-cache writes
     private Long cacheCreationTokens;

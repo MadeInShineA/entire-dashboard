@@ -5,6 +5,8 @@
  * a jump between the session's blocks, and a button opening the transcript + diff sidebar.
  */
 import type { FileLine, FileSession } from '../types/file-history.types'
+import PromptText from '~/features/checkpoint/components/PromptText.vue'
+import { rowsOf } from '../utils/group-sessions'
 import { sessionColorVar } from '../utils/session-colors'
 import { formatDate } from '~/shared/utils/format'
 
@@ -14,6 +16,8 @@ const props = defineProps<{
   slotByKey: Map<number, number>
   labelByKey: Map<number, string>
   rowByKey: Map<number, FileSession>
+  /** The checkpoint's row a line comes from, even when rows are merged by session */
+  rowOfLine: (line: FileLine) => FileSession | null
   selectedKey: number | null
 }>()
 
@@ -25,7 +29,7 @@ const emit = defineEmits<{
 interface Row {
   line: FileLine
   key: number | null
-  /** First line of a run of lines from the same commit: show the gutter label */
+  /** First line of a run of lines from the same session, or commit outside AI sessions: show the gutter label */
   runStart: boolean
 }
 
@@ -34,7 +38,7 @@ const rows = computed<Row[]>(() => {
   let prevKey: number | null | undefined
   return props.lines.map((line) => {
     const key = props.lineKey(line)
-    const runStart = line.commitSha !== prevSha || key !== prevKey
+    const runStart = key !== prevKey || (key == null && line.commitSha !== prevSha)
     prevSha = line.commitSha
     prevKey = key
     return { line, key, runStart }
@@ -58,9 +62,9 @@ function hoverText(row: Row): string {
 /** Line number the session card is expanded under */
 const peekLine = ref<number | null>(null)
 const peekKey = computed(() => (peekLine.value != null ? rows.value[peekLine.value - 1]?.key ?? null : null))
-const peekSession = computed(() => (peekKey.value != null ? props.rowByKey.get(peekKey.value) ?? null : null))
 /** The clicked line: its own commit can differ from the checkpoint's (a checkpoint can span several commits) */
 const peekRow = computed(() => (peekLine.value != null ? rows.value[peekLine.value - 1] ?? null : null))
+const peekSession = computed(() => (peekRow.value ? props.rowOfLine(peekRow.value.line) : null))
 /**
  * Other sessions whose checkpoint is on the same commit and touched this file: a commit carrying several
  * checkpoints (squashed or regrouped commits, a squash merge) cannot be split line by line
@@ -70,7 +74,7 @@ const peekShared = computed(() => {
   if (!ids.size) return []
   const keys: number[] = []
   props.rowByKey.forEach((r, key) => {
-    if (ids.has(r.checkpoint.id) && key !== peekKey.value) keys.push(key)
+    if (rowsOf(r).some((m) => ids.has(m.checkpoint.id)) && key !== peekKey.value) keys.push(key)
   })
   return keys
 })
@@ -193,9 +197,9 @@ const peekLinesOwned = computed(() =>
                         <template v-if="peekSession.checkpoint.commitAuthorName"> · {{ peekSession.checkpoint.commitAuthorName }}</template>
                       </span>
                     </div>
-                    <p v-if="peekSession.session?.promptPreview" class="text-default line-clamp-3 whitespace-pre-line">
-                      <span class="text-muted">Prompt: </span>{{ peekSession.session.promptPreview }}
-                    </p>
+                    <div v-if="peekSession.session?.promptPreview" class="max-h-64 overflow-y-auto" tabindex="0">
+                      <PromptText :text="peekSession.session.promptPreview" />
+                    </div>
                     <p class="text-xs text-muted truncate">
                       <span class="font-mono">{{ (peekRow?.line.commitSha ?? peekSession.checkpoint.commitSha)?.slice(0, 7) }}</span>
                       <template v-if="!peekRow?.line.commitSha || peekRow.line.commitSha === peekSession.checkpoint.commitSha">

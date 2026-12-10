@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import CheckpointDetailSlideover from '~/features/checkpoint/components/CheckpointDetailSlideover.vue'
+import SessionDetailSlideover from '~/features/checkpoint/components/SessionDetailSlideover.vue'
 import FileSessionList from '~/features/file-history/components/FileSessionList.vue'
 import FileBlameView from '~/features/file-history/components/FileBlameView.vue'
 import FileTreePanel from '~/features/file-history/components/FileTreePanel.vue'
 import { fileHistoryApi } from '~/features/file-history/api/file-history.api'
+import { groupBySession, rowsOf } from '~/features/file-history/utils/group-sessions'
 import { formatDate } from '~/shared/utils/format'
 import type { CheckpointDTO } from '~/features/checkpoint/types/checkpoint.types'
 import type { RepoDTO } from '~/features/repository/types/repoDTO'
@@ -32,6 +34,11 @@ const loadingHistory = ref(false)
 const error = ref<string | null>(null)
 const selectedKey = ref<number | null>(null)
 
+const { groupBy } = useGroupBy()
+const { open: sessionOpen, sessions: detailSessions, show: showSessions } = useSessionDetail()
+// Keys change with the grouping
+watch(groupBy, () => { selectedKey.value = null })
+
 const detailOpen = ref(false)
 const detailCheckpoint = ref<CheckpointDTO | null>(null)
 const detailSessionId = ref<number | null>(null)
@@ -41,15 +48,31 @@ const repoItems = computed(() => repos.value.map((r) => ({ label: r.name, value:
 const branchItems = computed(() => (fileList.value?.branches ?? []).map((b) => ({ label: b, value: b })))
 
 // ---- keys, labels, colors --------------------------------------------------
-// A row is a session; a checkpoint without session metadata is keyed by -checkpoint.id
+// The server lists a session once per checkpoint; a checkpoint without session metadata is keyed by -checkpoint.id.
+// When showing sessions, the rows of a session are merged and share the key of its latest one.
 const keyOf = (row: FileSession) => row.session?.id ?? -row.checkpoint.id
-const lineKey = (line: FileLine) =>
+const rows = computed(() => {
+  const all = history.value?.sessions ?? []
+  return groupBy.value === 'sessions' ? groupBySession(all) : all
+})
+const rowKeyByOwnKey = computed(() =>
+  new Map(rows.value.flatMap((row) => rowsOf(row).map((r) => [keyOf(r), keyOf(row)] as const)))
+)
+const ownLineKey = (line: FileLine) =>
   line.sessionId ?? (line.checkpointId != null ? -line.checkpointId : null)
+const lineKey = (line: FileLine) => {
+  const key = ownLineKey(line)
+  return key == null ? null : rowKeyByOwnKey.value.get(key) ?? key
+}
+const rowByOwnKey = computed(() => new Map((history.value?.sessions ?? []).map((r) => [keyOf(r), r])))
+const rowOfLine = (line: FileLine) => rowByOwnKey.value.get(ownLineKey(line) ?? NaN) ?? null
 
 /** Oldest first, so labels stay stable as new sessions are added */
 const chronological = computed(() =>
-  [...(history.value?.sessions ?? [])].sort(
-    (a, b) => a.checkpoint.commitTime - b.checkpoint.commitTime
+  [...rows.value].sort(
+    (a, b) => rowsOf(a)[0]!.checkpoint.commitTime - rowsOf(b)[0]!.checkpoint.commitTime
+      // Checkpoints of a squashed commit share its time: their ids (ULID) give the order they were made in
+      || rowsOf(a)[0]!.checkpoint.checkpointId.localeCompare(rowsOf(b)[0]!.checkpoint.checkpointId)
       || (a.session?.sessionIndex ?? 0) - (b.session?.sessionIndex ?? 0)
   )
 )
@@ -60,7 +83,7 @@ const slotByKey = computed(() => {
   chronological.value.filter((r) => r.currentLines > 0).forEach((r, i) => m.set(keyOf(r), i))
   return m
 })
-const rowByKey = computed(() => new Map((history.value?.sessions ?? []).map((r) => [keyOf(r), r])))
+const rowByKey = computed(() => new Map(rows.value.map((r) => [keyOf(r), r])))
 
 // ---- versions --------------------------------------------------------------
 const CURRENT = 'current'
@@ -213,6 +236,12 @@ function onSelectFile(p: string) {
   loadHistory()
 }
 
+/** Open a row of the list: the whole session when showing sessions, else the checkpoint on this file's diff */
+function openRow(row: FileSession) {
+  if (row.merged && row.session?.sessionId && repoId.value != null) showSessions(repoId.value, [row.session.sessionId])
+  else openDetail(row)
+}
+
 /** Open a session in the checkpoint panel: on this file's diff, or on the conversation */
 function openDetail(row: FileSession, view: 'diff' | 'conversation' = 'diff') {
   detailCheckpoint.value = row.checkpoint
@@ -287,6 +316,7 @@ onMounted(async () => {
             :disabled="!branchItems.length"
             @update:model-value="onBranchChange($event as string)"
           />
+          <GroupByToggle />
         </div>
 
         <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
@@ -324,11 +354,11 @@ onMounted(async () => {
 
               <section class="space-y-2">
                 <h3 class="text-sm font-semibold text-highlighted">
-                  Sessions that touched this file
-                  <span class="text-muted font-normal">({{ history.sessions.length }})</span>
+                  {{ groupBy === 'sessions' ? 'Sessions' : 'Checkpoints' }} that touched this file
+                  <span class="text-muted font-normal">({{ rows.length }})</span>
                 </h3>
                 <FileSessionList
-                  :rows="history.sessions"
+                  :rows="rows"
                   :viewed-sha="at ? (viewedVersion?.checkpoint.commitSha ?? history.headSha) : null"
                   :viewed-time="viewedVersion?.checkpoint.commitTime ?? null"
                   :key-of="keyOf"
@@ -336,12 +366,18 @@ onMounted(async () => {
                   :label-by-key="labelByKey"
                   :selected-key="selectedKey"
                   @select="selectedKey = $event"
-                  @open="openDetail"
+                  @open="openRow"
                   @view-at="(row) => viewAt(row.checkpoint.commitSha, row)"
                 />
                 <p class="text-xs text-muted">
-                  Click a session, or any line it wrote below, to highlight its lines. The clock button shows the file as it was at
-                  that checkpoint; the panel button opens its transcript and diff for this file.
+                  <template v-if="groupBy === 'sessions'">
+                    Click a session, or any line it wrote below, to highlight its lines. The clock button shows the file as it was
+                    after the session; the panel button opens the session and its commits.
+                  </template>
+                  <template v-else>
+                    Click a checkpoint, or any line it wrote below, to highlight its lines. The clock button shows the file as it
+                    was at that checkpoint; the panel button opens its transcript and diff for this file.
+                  </template>
                   Attribution is per commit: a line belongs to a session when the commit that last changed it carries
                   that session's checkpoint, even if it was edited by hand before committing. When that commit carries
                   several checkpoints (squashed commits, a squash merge), the line goes to the latest session that touched
@@ -390,6 +426,7 @@ onMounted(async () => {
                     :slot-by-key="slotByKey"
                     :label-by-key="labelByKey"
                     :row-by-key="rowByKey"
+                    :row-of-line="rowOfLine"
                     :selected-key="selectedKey"
                     @select="selectedKey = $event"
                     @open="openDetail($event, 'conversation')"
@@ -410,6 +447,7 @@ onMounted(async () => {
         :focus-session-id="detailSessionId"
         :focus-file="detailFocusFile"
       />
+      <SessionDetailSlideover v-model:open="sessionOpen" :sessions="detailSessions" :focus-file="path" />
     </template>
   </UDashboardPanel>
 </template>

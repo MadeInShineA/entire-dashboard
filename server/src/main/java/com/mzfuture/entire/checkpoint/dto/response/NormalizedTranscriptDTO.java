@@ -33,6 +33,9 @@ public class NormalizedTranscriptDTO {
 
     private List<TranscriptMessageViewDTO> messages;
 
+    @Schema(description = "Diffs, from the checkpoint's commits, of the files in fileChanges that no edit tool call changed")
+    private List<TranscriptFileDiffDTO> committedDiffs;
+
     @Schema(description = "Part of the session transcript shown; null when the transcript cannot be split into lines")
     private NormalizedTranscriptScopeDTO scope;
 }

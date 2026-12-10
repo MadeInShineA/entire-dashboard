@@ -29,8 +29,11 @@ public class FileListDTO {
         @Schema(description = "Repo-relative path")
         private String path;
 
-        @Schema(description = "Number of AI sessions whose files_touched includes this path")
+        @Schema(description = "Number of agent sessions that touched this path, each counted once whatever its number of checkpoints")
         private int sessionCount;
+
+        @Schema(description = "Number of checkpoints whose sessions touched this path")
+        private int checkpointCount;
 
         @Schema(description = "Whether the file exists at the branch head")
         private boolean existsAtHead;

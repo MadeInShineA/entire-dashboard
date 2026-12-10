@@ -10,7 +10,7 @@ import type {
   RepoOption,
 } from '../types/checkpoint.types'
 
-function buildSearchParams(params: CheckpointSearchParams | CheckpointFilterParams): URLSearchParams {
+export function buildSearchParams(params: CheckpointSearchParams | CheckpointFilterParams): URLSearchParams {
   const sp = new URLSearchParams()
   if (params.startTime != null) sp.set('startTime', String(params.startTime))
   if (params.endTime != null) sp.set('endTime', String(params.endTime))

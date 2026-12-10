@@ -53,6 +53,21 @@ public class CheckpointFilterRepository {
         return run(jpql, bindParams, String.class);
     }
 
+    /// An agent session of a repository
+    public record SessionKey(String sessionId, Long repoId) {}
+
+    /// Agent sessions with at least one checkpoint matching every filter, latest matching commit first
+    public List<SessionKey> findSessionKeys(CheckpointFilterParams params) {
+        StringBuilder jpql = new StringBuilder(
+                "SELECT s.sessionId, c.repoId FROM Session s, Checkpoint c " +
+                        "WHERE c.id = s.checkpointId AND s.sessionId IS NOT NULL ");
+        Map<String, Object> bindParams = appendConditions(jpql, params, null);
+        jpql.append(" GROUP BY s.sessionId, c.repoId ORDER BY MAX(c.commitTime) DESC, s.sessionId");
+        return run(jpql, bindParams, Object[].class).stream()
+                .map(row -> new SessionKey((String) row[0], (Long) row[1]))
+                .toList();
+    }
+
     /// Appends the time range and every filter except {@code skip}'s to a query on alias {@code c}
     private static Map<String, Object> appendConditions(StringBuilder jpql, CheckpointFilterParams params, Facet skip) {
         Map<String, Object> bindParams = new HashMap<>();

@@ -4,6 +4,7 @@ import com.mzfuture.entire.checkpoint.config.CheckpointSyncProperties;
 import com.mzfuture.entire.checkpoint.entity.Checkpoint;
 import com.mzfuture.entire.checkpoint.entity.CheckpointCommit;
 import com.mzfuture.entire.checkpoint.entity.CheckpointSyncState;
+import com.mzfuture.entire.checkpoint.entity.Session;
 import com.mzfuture.entire.checkpoint.git.CheckpointGitReader;
 import com.mzfuture.entire.checkpoint.parser.CheckpointMetadataParser;
 import com.mzfuture.entire.checkpoint.parser.SessionMetadataParser;
@@ -11,6 +12,7 @@ import com.mzfuture.entire.checkpoint.repository.CheckpointCommitRepository;
 import com.mzfuture.entire.checkpoint.repository.CheckpointRepository;
 import com.mzfuture.entire.checkpoint.repository.CheckpointSyncStateRepository;
 import com.mzfuture.entire.checkpoint.repository.SessionRepository;
+import com.mzfuture.entire.checkpoint.service.SessionService;
 import com.mzfuture.entire.config.GitProperties;
 import com.mzfuture.entire.gitrepo.entity.Repo;
 import com.mzfuture.entire.gitrepo.repository.RepoRepository;
@@ -61,6 +63,7 @@ class CheckpointSyncMultiCheckpointTest {
     private static final String A = "01M8YGNBTWX3RWCF50BRYHBAVA";
     private static final String B = "01M8YMDMGRM07GZ22PR3RWKRZM";
     private static final String C = "01M8YN7CEHNFSTAQGESGER3FMM";
+    private static final String D = "01M8YNYT4GXTZGK6XKXZWCMEFQ";
     /// Named by a trailer but never pushed: ignored
     private static final String UNPUSHED = "01M8YZZZZZZZZZZZZZZZZZZZZZ";
 
@@ -69,6 +72,8 @@ class CheckpointSyncMultiCheckpointTest {
     private final List<CheckpointCommit> links = new ArrayList<>();
     private final Map<String, CheckpointSyncState> states = new HashMap<>();
     private final AtomicLong ids = new AtomicLong();
+    /// Session of each checkpoint, by Checkpoint.id
+    private final Map<Long, Session> sessions = new HashMap<>();
     /// Checkpoint.id values whose sessions were deleted
     private final List<Long> deletedSessionsOf = new ArrayList<>();
 
@@ -185,6 +190,51 @@ class CheckpointSyncMultiCheckpointTest {
         assertLines(A, 2);
     }
 
+    /// Entire lists no files for a checkpoint whose files were edited by a script run in the shell
+    @Test
+    void takesTheFilesOfACheckpointWithoutAnyFromItsCommits(@TempDir Path tmp) throws Exception {
+        File repoDir = tmp.resolve("data/1").toFile();
+        Path root = repoDir.toPath();
+        try (Git git = Git.init().setDirectory(repoDir).setInitialBranch("main").call()) {
+            Files.writeString(root.resolve("README.md"), "hello\n");
+            git.add().addFilepattern(".").call();
+            commit(git, "init");
+            // A alone on its commit
+            Files.writeString(root.resolve("en.js"), "1\n");
+            Files.writeString(root.resolve("fr.js"), "1\n");
+            git.add().addFilepattern(".").call();
+            commit(git, "feat: texts\n\nEntire-Checkpoint: " + A);
+            // B shares its commit with C, which is known to have touched ui.vue, and with D, which has no files either.
+            // Only B's commands name tool.mjs.
+            Files.writeString(root.resolve("tool.mjs"), "1\n2\n");
+            Files.writeString(root.resolve("ui.vue"), "a\n");
+            git.add().addFilepattern(".").call();
+            commit(git, "feat: tool and ui\n\nEntire-Checkpoint: " + B + "\nEntire-Checkpoint: " + C + "\nEntire-Checkpoint: " + D);
+            writeCheckpoint(git.getRepository(), D);
+            writeCheckpoint(git.getRepository(), A);
+            writeCheckpoint(git.getRepository(), B);
+            writeCheckpoint(git.getRepository(), C, "ui.vue");
+        }
+        CheckpointSyncServiceImpl sync = service(tmp);
+        // A second full sync finds the files added by the first and must not change anything
+        for (int i = 0; i < 2; i++) {
+            sync.syncRepo(1L, true);
+            assertFiles(A, "en.js", "fr.js");
+            assertFiles(B, "tool.mjs");
+            assertFiles(C, "ui.vue");
+            assertFiles(D);
+        }
+    }
+
+    private void assertFiles(String checkpointId, String... files) throws Exception {
+        Checkpoint c = checkpoints.get(checkpointId);
+        assertEquals(files.length, c.getFilesTouched(), checkpointId + " files");
+        Session s = sessions.get(c.getId());
+        assertEquals(files.length, s.getFilesTouchedCount(), checkpointId + " session files");
+        assertEquals(new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(files),
+                new com.fasterxml.jackson.databind.ObjectMapper().readTree(s.getFilesTouchedJson()));
+    }
+
     private void assertLines(String checkpointId, int additions) {
         Checkpoint c = checkpoints.get(checkpointId);
         assertEquals(additions, c.getAdditions(), checkpointId + " additions");
@@ -204,9 +254,14 @@ class CheckpointSyncMultiCheckpointTest {
         String files = java.util.Arrays.stream(filesTouched).map(f -> "\"" + f + "\"").collect(Collectors.joining(","));
         try (ObjectInserter ins = repo.newObjectInserter()) {
             ObjectId meta = ins.insert(Constants.OBJ_BLOB,
-                    ("{\"checkpoint_id\":\"" + id + "\",\"files_touched\":[" + files + "],\"sessions\":[]}")
+                    ("{\"checkpoint_id\":\"" + id + "\",\"files_touched\":[" + files + "],\"sessions\":[{\"metadata\":\"/0/metadata.json\"}]}")
                             .getBytes(StandardCharsets.UTF_8));
+            ObjectId sessionMeta = ins.insert(Constants.OBJ_BLOB,
+                    ("{\"session_id\":\"s\",\"files_touched\":[" + files + "]}").getBytes(StandardCharsets.UTF_8));
+            TreeFormatter sessionTree = new TreeFormatter();
+            sessionTree.append("metadata.json", FileMode.REGULAR_FILE, sessionMeta);
             TreeFormatter tree = new TreeFormatter();
+            tree.append("0", FileMode.TREE, ins.insert(sessionTree));
             tree.append("metadata.json", FileMode.REGULAR_FILE, meta);
             CommitBuilder cb = new CommitBuilder();
             cb.setTreeId(ins.insert(tree));
@@ -294,6 +349,26 @@ class CheckpointSyncMultiCheckpointTest {
         }).when(stateRepository).deleteAll(any());
 
         SessionRepository sessionRepository = mock(SessionRepository.class);
+        when(sessionRepository.findById(anyLong())).thenAnswer(inv -> sessions.values().stream()
+                .filter(s -> s.getId().equals(inv.getArgument(0))).findFirst());
+        SessionService sessionService = mock(SessionService.class);
+        when(sessionService.ownPart(anyLong())).thenAnswer(inv -> sessions.values().stream()
+                .filter(s -> s.getId().equals(inv.getArgument(0))).findFirst()
+                .map(s -> new SessionService.OwnPart(null, List.of(), false,
+                        checkpoints.containsKey(B) && s.getCheckpointId().equals(checkpoints.get(B).getId())
+                                ? "sed -i s/a/b/ tool.mjs ui.vue" : "git add -A")));
+        when(sessionRepository.findByCheckpointIdAndSessionIndex(anyLong(), anyInt()))
+                .thenAnswer(inv -> Optional.ofNullable(sessions.get(inv.<Long>getArgument(0))));
+        when(sessionRepository.findByCheckpointIdOrderBySessionIndexAsc(anyLong()))
+                .thenAnswer(inv -> Optional.ofNullable(sessions.get(inv.<Long>getArgument(0))).stream().toList());
+        when(sessionRepository.save(any(Session.class))).thenAnswer(inv -> {
+            Session s = inv.getArgument(0);
+            if (s.getId() == null) {
+                s.setId(ids.incrementAndGet());
+            }
+            sessions.put(s.getCheckpointId(), s);
+            return s;
+        });
         when(sessionRepository.deleteByCheckpointIdIn(any())).thenAnswer(inv -> {
             java.util.Collection<Long> gone = inv.getArgument(0);
             deletedSessionsOf.addAll(gone);
@@ -303,6 +378,6 @@ class CheckpointSyncMultiCheckpointTest {
         return new CheckpointSyncServiceImpl(repoRepository, stateRepository, checkpointRepository, commitRepository,
                 sessionRepository, gitSyncService, gitReader, new CheckpointMetadataParser(),
                 new SessionMetadataParser(), new CheckpointSyncProperties(),
-                mock(com.mzfuture.entire.checkpoint.service.SessionService.class));
+                sessionService);
     }
 }

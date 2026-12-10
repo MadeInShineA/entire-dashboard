@@ -24,10 +24,12 @@ public interface SessionService {
     Optional<NormalizedTranscriptDTO> getNormalizedTranscript(Long sessionId, boolean fullSession);
 
     /// What a session's own part of the conversation (this checkpoint's part, see TranscriptScope) holds
-    /// @param promptPreview first line of the prompt it opens with: its first prompt, or the prompt of the turn it
+    /// @param promptPreview the complete prompt it opens with: its first prompt, or the prompt of the turn it
     ///                      starts in the middle of; null when there is none
     /// @param editedFiles repo-relative paths of the files its tool calls edited or wrote
-    record OwnPart(String promptPreview, java.util.List<String> editedFiles) {}
+    /// @param promptsOnly the whole transcript holds prompts but no reply of the agent
+    /// @param toolInputs what its tool calls were given (commands, scripts...), except tools that only read files
+    record OwnPart(String promptPreview, java.util.List<String> editedFiles, boolean promptsOnly, String toolInputs) {}
 
     /// The session's own part of the conversation; empty when the transcript cannot be read or split into lines
     Optional<OwnPart> ownPart(Long sessionId);

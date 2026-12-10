@@ -3,9 +3,26 @@
  */
 import { $adminApi } from '~/api/admin-api-client'
 import type { ParsedTranscript } from '../utils/transcript-parser'
-import type { SessionDTO } from '../types/session.types'
+import type { SessionDetail, SessionDTO, SessionSummary } from '../types/session.types'
+import type { CheckpointFilterParams } from '../types/checkpoint.types'
+import type { PagerPayload } from '~/shared/types/api'
+import { buildSearchParams } from './checkpoint.api'
 
 export const sessionApi = {
+  /** Agent sessions with a checkpoint matching the filters, with all their checkpoints and commits (1-based page) */
+  search(params: CheckpointFilterParams, pager: { page: number; size: number }): Promise<PagerPayload<SessionSummary>> {
+    const sp = buildSearchParams(params)
+    sp.set('page', String(pager.page))
+    sp.set('size', String(pager.size))
+    return $adminApi<PagerPayload<SessionSummary>>(`/session/search?${sp.toString()}`, { method: 'GET' })
+  },
+
+  /** One agent session (SessionSummary.sessionId) of a repository */
+  getSummary(repoId: number, sessionId: string): Promise<SessionDetail> {
+    const sp = new URLSearchParams({ repoId: String(repoId), sessionId })
+    return $adminApi<SessionDetail>(`/session/summary?${sp.toString()}`, { method: 'GET' })
+  },
+
   /** List sessions by checkpoint (Checkpoint.id) */
   list(checkpointId: number): Promise<SessionDTO[]> {
     return $adminApi<SessionDTO[]>(`/session/list?checkpointId=${checkpointId}`, { method: 'GET' })

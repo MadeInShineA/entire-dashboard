@@ -55,6 +55,12 @@ public class CommitGraphDTO {
         @Schema(description = "AI checkpoints linked to this commit, by SHA or by Entire-Checkpoint trailers; several when commits were squashed or regrouped")
         private List<CheckpointDTO> checkpoints;
 
+        @Schema(description = "Agent sessions (Session.sessionId) those checkpoints were made in, without duplicates")
+        private List<String> sessionIds;
+
+        @Schema(description = "Only prompts were recorded in those sessions, without any reply of the agent")
+        private boolean promptsOnly;
+
         @Schema(description = "Link to the commit on the repository's web interface, when known")
         private String commitUrl;
 

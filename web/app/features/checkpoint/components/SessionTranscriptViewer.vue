@@ -2,6 +2,7 @@
 import type { ParsedTranscript, ToolUse } from '../utils/transcript-parser'
 import { stripProjectRoot } from '../utils/transcript-parser'
 import { toolEdit, type ToolEdit } from '../utils/tool-edits'
+import PromptText from './PromptText.vue'
 import ToolEditDiff from './ToolEditDiff.vue'
 
 const props = defineProps<{
@@ -85,9 +86,7 @@ function outputText(t: ToolLike): string {
           <div v-if="msg.taskTitle" class="text-sm font-medium text-default mb-1">
             {{ msg.taskTitle }}
           </div>
-          <div class="text-sm text-default whitespace-pre-wrap break-words">
-            {{ msg.text }}
-          </div>
+          <PromptText :text="msg.text ?? ''" />
         </div>
       </div>
 

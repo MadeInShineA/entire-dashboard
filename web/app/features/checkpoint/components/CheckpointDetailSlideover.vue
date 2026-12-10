@@ -1,12 +1,8 @@
 <script setup lang="ts">
 import { sessionApi } from '../api/session.api'
 import { parseTranscript } from '../utils/transcript-parser'
-import {
-  buildFileTree,
-  collapseSingleChildChains,
-  flattenTree,
-  collectFolderPaths,
-} from '../utils/file-tree'
+import FileChangeTree from './FileChangeTree.vue'
+import { promptLabel } from '../utils/prompt'
 import { checkpointCreatedAt } from '../utils/checkpoint-time'
 import { formatDate } from '~/shared/utils/format'
 import type { CheckpointDTO } from '../types/checkpoint.types'
@@ -26,15 +22,20 @@ const props = defineProps<{
    */
   commitCheckpoints?: CheckpointDTO[] | null
   /** Each of those checkpoints' share of the commit's lines */
-  commitShares?: CheckpointShare[] | null
+  commitShares?: Pick<CheckpointShare, 'checkpointId' | 'additions' | 'deletions'>[] | null
   /** The commit's SHA */
   commitSha?: string | null
+  /** Agent session whose panel this one was opened from: "Back to session" then closes this one */
+  fromSessionId?: string | null
 }>()
+
+// The session panel opens checkpoints in this one: loaded on demand, as the two import each other
+const SessionDetailSlideover = defineAsyncComponent(() => import('./SessionDetailSlideover.vue'))
 
 const open = defineModel<boolean>('open', { default: false })
 
 /** Checkpoint shown: the one opened, or another of the commit's checkpoints picked in the list */
-const activeCheckpoint = ref<CheckpointDTO | null>(null)
+const activeCheckpoint = shallowRef<CheckpointDTO | null>(null)
 watch(
   () => [props.checkpoint, open.value] as const,
   ([checkpoint, isOpen]) => {
@@ -81,8 +82,6 @@ const selectedSessionIndex = ref(0)
 const transcriptRaw = ref<string | null>(null)
 const transcriptLoading = ref(false)
 const parsedTranscript = ref<ParsedTranscript | null>(null)
-/** Show the whole session so far instead of this checkpoint's part (Entire stores the whole session in each checkpoint) */
-const fullSession = ref(false)
 const scope = computed(() => parsedTranscript.value?.scope ?? null)
 /**
  * A part that starts mid-turn begins with the turn's prompt, then skips to the checkpoint's own messages:
@@ -99,13 +98,12 @@ const ownPart = computed<ParsedTranscript | null>(() => {
   return { ...p, messages: p.messages.slice(promptHead.value.messages.length) }
 })
 
-/** The checkpoint's part is a strict subset of the session: offer the whole session */
+/** The checkpoint's part is a strict subset of the session */
 const isPartial = computed(() => {
   const s = scope.value
   return !!s && (s.startLine > 0 || s.endLine < s.totalLines)
 })
 const selectedFile = ref<string | null>(null)
-const expandedPaths = ref<Set<string>>(new Set())
 
 const selectedSession = computed(() => {
   const idx = selectedSessionIndex.value
@@ -125,7 +123,6 @@ watch(
         : -1
       selectedSessionIndex.value = Math.max(focusIdx, 0)
       selectedFile.value = null
-      fullSession.value = false
       await loadTranscript(sessions.value[selectedSessionIndex.value]?.id)
       if (props.focusFile) {
         selectedFile.value = matchTranscriptFile(props.focusFile)
@@ -195,7 +192,7 @@ async function loadTranscript(sessionId?: number) {
   let parsed: ParsedTranscript | null = null
   try {
     try {
-      parsed = await sessionApi.getNormalizedTranscript(sessionId, fullSession.value)
+      parsed = await sessionApi.getNormalizedTranscript(sessionId)
     } catch {
       raw = await sessionApi.getContent(sessionId, 'transcript')
       parsed = parseTranscript(raw)
@@ -213,51 +210,28 @@ async function loadTranscript(sessionId?: number) {
 async function selectSession(idx: number) {
   selectedSessionIndex.value = idx
   selectedFile.value = null
-  fullSession.value = false
   const session = sessions.value[idx]
   if (session) {
     await loadTranscript(session.id)
   }
 }
 
-async function toggleFullSession() {
-  fullSession.value = !fullSession.value
-  selectedFile.value = null
-  await loadTranscript(selectedSession.value?.id)
+const { open: sessionOpen, sessions: detailSessions, loading: sessionLoading, show } = useSessionDetail()
+const isFromSession = computed(() => !!props.fromSessionId && props.fromSessionId === selectedSession.value?.sessionId)
+
+/** Open the panel of the whole session, or go back to it */
+function showSession() {
+  if (isFromSession.value) open.value = false
+  else if (activeCheckpoint.value && selectedSession.value) show(activeCheckpoint.value.repoId, [selectedSession.value.sessionId])
 }
+
+// "Open in Files" from the session panel leads to another page or file: don't stay over it
+const route = useRoute()
+watch(() => route.fullPath, () => { open.value = false })
 
 function selectFile(file: string) {
   selectedFile.value = selectedFile.value === file ? null : file
 }
-
-const fileTree = computed(() => {
-  const changes = parsedTranscript.value?.fileChanges ?? []
-  const tree = buildFileTree(changes)
-  return collapseSingleChildChains(tree)
-})
-
-const flatNodes = computed(() => flattenTree(fileTree.value, expandedPaths.value))
-
-function toggleExpand(path: string) {
-  const next = new Set(expandedPaths.value)
-  if (next.has(path)) next.delete(path)
-  else next.add(path)
-  expandedPaths.value = next
-}
-
-watch(
-  () => parsedTranscript.value?.fileChanges,
-  (changes) => {
-    if (!changes?.length) {
-      expandedPaths.value = new Set()
-      return
-    }
-    const tree = buildFileTree(changes)
-    const collapsed = collapseSingleChildChains(tree)
-    expandedPaths.value = collectFolderPaths(collapsed)
-  },
-  { immediate: true }
-)
 
 /// Subtitle under a session: the agent (and model) recorded in its metadata
 const sessionSubtitle = (idx: number) => {
@@ -270,22 +244,36 @@ const sessionSubtitle = (idx: number) => {
 <template>
   <USlideover
     v-model:open="open"
+    title="Checkpoint"
     :ui="{
       content: 'right-0 inset-y-0 w-[1200px] max-w-[96vw]',
       header: 'flex items-center justify-between px-6 py-4 border-b border-gray-200 dark:border-gray-700',
-      body: 'p-0 overflow-hidden flex flex-col',
+      body: 'p-0 sm:p-0 overflow-hidden flex flex-col',
     }"
   >
     <template #header>
-      <div class="flex items-center gap-2 min-w-0">
-        <h2 class="text-base font-medium truncate">
-          {{ activeCheckpoint?.checkpointId ?? 'Checkpoint' }}
-        </h2>
-        <span v-if="activeCheckpoint?.repoName" class="text-sm text-gray-500 truncate">
-          {{ activeCheckpoint.repoName }}
-        </span>
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">
+          <UIcon name="i-lucide-git-commit" class="w-4 h-4 shrink-0 text-primary" />
+          <h2 class="text-base font-semibold text-highlighted">Checkpoint</h2>
+          <IncompleteBadge v-if="activeCheckpoint?.promptsOnly" />
+          <span v-if="activeCheckpoint?.repoName" class="text-sm text-muted truncate">{{ activeCheckpoint.repoName }}</span>
+        </div>
+        <div class="mt-0.5 font-mono text-xs text-muted truncate">{{ activeCheckpoint?.checkpointId }}</div>
       </div>
-      <UButton color="neutral" variant="ghost" icon="i-lucide-x" size="md" square @click="open = false" />
+      <div class="flex items-center gap-2 shrink-0">
+        <UButton
+          v-if="selectedSession?.sessionId"
+          :label="isFromSession ? 'Back to session' : 'Show session'"
+          :icon="isFromSession ? 'i-lucide-arrow-left' : 'i-lucide-messages-square'"
+          color="neutral"
+          variant="outline"
+          size="sm"
+          :loading="sessionLoading"
+          @click="showSession"
+        />
+        <UButton color="neutral" variant="ghost" icon="i-lucide-x" size="md" square aria-label="Close" @click="open = false" />
+      </div>
     </template>
 
     <template #body>
@@ -295,7 +283,7 @@ const sessionSubtitle = (idx: number) => {
 
       <div v-else class="flex flex-1 min-h-0">
         <!-- Left sidebar: Sessions + Files -->
-        <div class="w-64 shrink-0 border-r border-gray-200 dark:border-gray-700 flex flex-col overflow-hidden">
+        <div class="w-72 shrink-0 border-r border-gray-200 dark:border-gray-700 flex flex-col overflow-hidden">
           <div v-if="commitList.length" class="p-3 border-b border-gray-200 dark:border-gray-700 max-h-[45%] overflow-auto shrink-0">
             <div class="text-xs font-medium text-gray-500 uppercase tracking-wider mb-2">
               Checkpoints on <span class="font-mono normal-case">{{ commitSha?.slice(0, 7) ?? 'this commit' }}</span>
@@ -313,8 +301,8 @@ const sessionSubtitle = (idx: number) => {
                 :aria-current="activeCheckpoint?.id === cp.id ? 'true' : undefined"
                 @click="activeCheckpoint = cp"
               >
-                <div class="font-medium truncate" :title="promptById.get(cp.id) ?? cp.checkpointId">
-                  {{ promptById.get(cp.id) || cp.checkpointId }}
+                <div class="font-medium line-clamp-2" :title="promptById.get(cp.id) ?? cp.checkpointId">
+                  {{ promptLabel(promptById.get(cp.id)) || cp.checkpointId }}
                 </div>
                 <div class="text-xs text-gray-500 mt-0.5 truncate tabular-nums">
                   {{ checkpointWhen(cp) }} · {{ checkpointLines(cp) }}
@@ -340,10 +328,11 @@ const sessionSubtitle = (idx: number) => {
                 ]"
                 @click="selectSession(i)"
               >
-                <div class="font-medium truncate">{{ s.promptPreview || `Session ${i}` }}</div>
+                <div class="font-medium line-clamp-3" :title="s.promptPreview">{{ promptLabel(s.promptPreview) || `Session ${i}` }}</div>
                 <div class="text-xs text-gray-500 mt-0.5 truncate" :title="sessionSubtitle(i)">
                   {{ sessionSubtitle(i) }}
                 </div>
+                <IncompleteBadge v-if="s.promptsOnly" class="mt-1" />
               </button>
             </div>
           </div>
@@ -353,63 +342,13 @@ const sessionSubtitle = (idx: number) => {
               Files {{ parsedTranscript?.fileChanges?.length ?? 0 }}
             </div>
             <div v-if="transcriptLoading" class="text-sm text-gray-500">Loading...</div>
-            <div v-else-if="flatNodes.length" class="space-y-0">
-              <div
-                v-for="{ node, depth } in flatNodes"
-                :key="node.fullPath || node.name"
-                class="group flex items-center min-w-0"
-              >
-              <component
-                :is="node.isFile ? 'button' : 'div'"
-                :type="node.isFile ? 'button' : undefined"
-                class="flex items-center gap-1.5 py-1 px-2 rounded-md text-sm min-w-0 w-full text-left transition-colors"
-                :class="[
-                  depth > 0 && 'border-l border-gray-200 dark:border-gray-600',
-                  node.isFile && selectedFile === node.fullPath && 'bg-primary/10 text-primary',
-                  node.isFile && selectedFile !== node.fullPath && 'hover:bg-gray-100 dark:hover:bg-gray-800',
-                  !node.isFile && 'cursor-pointer',
-                ]"
-                :style="{ paddingLeft: `${12 + depth * 16}px` }"
-                @click="node.isFile ? selectFile(node.fullPath) : toggleExpand(node.fullPath)"
-              >
-                <span
-                  v-if="!node.isFile"
-                  class="shrink-0"
-                >
-                  <UIcon
-                    :name="expandedPaths.has(node.fullPath) ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
-                    class="w-3.5 h-3.5 text-gray-500"
-                  />
-                </span>
-                <span v-else class="w-4 shrink-0" />
-                <UIcon
-                  :name="node.isFile ? 'i-lucide-file-code' : (expandedPaths.has(node.fullPath) ? 'i-lucide-folder-open' : 'i-lucide-folder')"
-                  class="w-4 h-4 shrink-0 text-gray-500"
-                />
-                <span class="flex-1 truncate">{{ node.name }}</span>
-                <span
-                  v-if="node.isFile && (node.additions !== undefined || node.deletions !== undefined)"
-                  class="shrink-0 text-xs text-gray-500 tabular-nums"
-                >
-                  +{{ node.additions ?? 0 }} -{{ node.deletions ?? 0 }}
-                </span>
-              </component>
-              <UTooltip v-if="node.isFile" text="Open in Files: sessions and line-by-line history">
-                <UButton
-                  icon="i-lucide-file-search"
-                  size="xs"
-                  color="neutral"
-                  variant="ghost"
-                  class="shrink-0 opacity-60 group-hover:opacity-100"
-                  aria-label="Open in Files"
-                  @click="openInFiles(node.fullPath)"
-                />
-              </UTooltip>
-              </div>
-            </div>
-            <div v-else-if="!transcriptLoading" class="text-sm text-gray-500">
-              No files
-            </div>
+            <FileChangeTree
+              v-else
+              :files="parsedTranscript?.fileChanges ?? []"
+              :selected="selectedFile"
+              @select="selectFile"
+              @open-in-files="openInFiles"
+            />
           </div>
         </div>
 
@@ -436,31 +375,18 @@ const sessionSubtitle = (idx: number) => {
 
           <div v-else-if="parsedTranscript" class="flex-1 overflow-auto p-4 space-y-3">
             <div
-              v-if="scope && (isPartial || scope.fullSession)"
-              class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-default bg-elevated/50 px-3 py-2 text-xs text-muted"
+              v-if="scope && isPartial"
+              class="flex items-center gap-1.5 rounded-md border border-default bg-elevated/50 px-3 py-2 text-xs text-muted"
             >
-              <span class="flex items-center gap-1.5 min-w-0">
-                <UIcon :name="scope.fullSession ? 'i-lucide-scroll-text' : 'i-lucide-scissors'" class="w-3.5 h-3.5 shrink-0" />
-                <template v-if="scope.fullSession">
-                  Whole session up to this checkpoint, including the work of earlier checkpoints.
-                </template>
-                <template v-else>
-                  Only this checkpoint's part of the session<template v-if="scope.inferred">
-                    (estimated: Entire did not record where it starts)</template>.
-                  Entire saves the whole session in every checkpoint.
-                </template>
+              <UIcon name="i-lucide-scissors" class="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Only this checkpoint's part of the session<template v-if="scope.inferred">
+                  (estimated: Entire did not record where it starts)</template>.
+                "{{ isFromSession ? 'Back to session' : 'Show session' }}" above has the whole conversation.
               </span>
-              <UButton
-                size="xs"
-                color="neutral"
-                variant="outline"
-                :icon="scope.fullSession ? 'i-lucide-scissors' : 'i-lucide-scroll-text'"
-                :label="scope.fullSession ? 'This checkpoint only' : 'Show whole session'"
-                @click="toggleFullSession"
-              />
             </div>
             <div
-              v-if="!parsedTranscript.messages.length && scope && !scope.fullSession"
+              v-if="!parsedTranscript.messages.length && scope"
               class="py-8 text-center text-sm text-muted"
             >
               No messages in this checkpoint's part of the session.
@@ -498,6 +424,13 @@ const sessionSubtitle = (idx: number) => {
             No transcript
           </div>
         </div>
+
+        <SessionDetailSlideover
+          v-if="detailSessions.length"
+          v-model:open="sessionOpen"
+          :sessions="detailSessions"
+          :commit-sha="commitSha ?? activeCheckpoint.commitSha"
+        />
       </div>
     </template>
   </USlideover>

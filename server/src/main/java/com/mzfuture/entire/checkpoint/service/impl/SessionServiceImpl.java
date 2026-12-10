@@ -11,6 +11,7 @@ import com.mzfuture.entire.checkpoint.entity.CheckpointCommit;
 import com.mzfuture.entire.checkpoint.entity.Session;
 import com.mzfuture.entire.checkpoint.git.CheckpointGitReader;
 import com.mzfuture.entire.checkpoint.mapper.SessionMapper;
+import com.mzfuture.entire.checkpoint.parser.FilesTouched;
 import com.mzfuture.entire.checkpoint.repository.CheckpointCommitRepository;
 import com.mzfuture.entire.checkpoint.repository.CheckpointRepository;
 import com.mzfuture.entire.checkpoint.repository.SessionRepository;
@@ -163,7 +164,10 @@ public class SessionServiceImpl implements SessionService {
         // Enrich with real file content from git so the UI can show unified diffs even
         // when the agent's transcript only stored edit fragments (Claude Code, Cursor, ...).
         if (checkpoint != null && checkpoint.getCommitSha() != null && checkpoint.getRepoId() != null) {
-            transcriptGitDiffer.enrich(dto, checkpoint.getRepoId(), branchCommits(checkpoint));
+            List<String> commits = branchCommits(checkpoint);
+            transcriptGitDiffer.enrich(dto, checkpoint.getRepoId(), commits);
+            transcriptGitDiffer.addCommittedFiles(dto, checkpoint.getRepoId(), commits,
+                    FilesTouched.parse(session.getFilesTouchedJson()));
         }
         return Optional.of(dto);
     }
@@ -204,7 +208,7 @@ public class SessionServiceImpl implements SessionService {
 
     /// Whether a transcript line is a prompt the user typed: a user message with text, not a tool result, nor a
     /// message the agent added itself (meta lines, compaction summaries, interruption notices, command output)
-    private boolean isPrompt(String line) {
+    boolean isPrompt(String line) {
         try {
             JsonNode n = objectMapper.readTree(line);
             String type = n.path("type").asText(n.path("role").asText(""));
@@ -231,7 +235,9 @@ public class SessionServiceImpl implements SessionService {
             }
             String t = text.stripLeading();
             return !t.startsWith("[Request interrupted") && !t.startsWith("<local-command") && !t.startsWith("Caveat:")
-                    && !t.startsWith("<system-reminder>");
+                    && !t.startsWith("<system-reminder>")
+                    // /clear starts a session but asks nothing; other slash commands are prompts
+                    && !t.startsWith("<command-name>/clear</command-name>");
         } catch (Exception e) {
             return false;
         }
@@ -257,10 +263,12 @@ public class SessionServiceImpl implements SessionService {
                 }
             }
         }
-        String preview = prompt < 0 ? null : promptFirstLine(lines.get(prompt));
+        NormalizedTranscriptDTO part = transcriptNormalizer.normalize(String.join("\n", lines.subList(start, end)));
+        // Prompt lines are only recognized in Claude Code's format: for others (Codex...), the part's first prompt
+        String preview = prompt >= 0 ? promptText(lines.get(prompt)) : firstPrompt(part);
+        boolean promptsOnly = promptsOnly(part) && promptsOnly(transcriptNormalizer.normalize(raw.get()));
 
         // Files its tool calls edited: Entire's files_touched misses some (empty for some checkpoints)
-        NormalizedTranscriptDTO part = transcriptNormalizer.normalize(String.join("\n", lines.subList(start, end)));
         String root = part.getProjectRoot();
         java.util.Set<String> edited = new java.util.LinkedHashSet<>();
         if (part.getFileChanges() != null) {
@@ -271,7 +279,35 @@ public class SessionServiceImpl implements SessionService {
                 }
             }
         }
-        return Optional.of(new OwnPart(preview, List.copyOf(edited)));
+        return Optional.of(new OwnPart(preview, List.copyOf(edited), promptsOnly, toolInputs(part)));
+    }
+
+    /// Tools that cannot change a file
+    private static final java.util.Set<String> READ_TOOLS = java.util.Set.of("read", "grep", "glob", "ls");
+
+    private static String toolInputs(NormalizedTranscriptDTO transcript) {
+        StringBuilder inputs = new StringBuilder();
+        if (transcript.getMessages() != null) {
+            transcript.getMessages().stream()
+                    .filter(m -> m.getTools() != null)
+                    .flatMap(m -> m.getTools().stream())
+                    .filter(t -> t.getInput() != null && t.getTool() != null && !READ_TOOLS.contains(t.getTool().toLowerCase()))
+                    .forEach(t -> inputs.append(t.getInput()).append('\n'));
+        }
+        return inputs.toString();
+    }
+
+    private static String firstPrompt(NormalizedTranscriptDTO transcript) {
+        return transcript.getMessages() == null ? null : transcript.getMessages().stream()
+                .filter(m -> "user".equals(m.getRole()) && m.getText() != null && !m.getText().isBlank())
+                .map(TranscriptMessageViewDTO::getText)
+                .findFirst().orElse(null);
+    }
+
+    /// Whether a transcript holds prompts but no reply of the agent
+    static boolean promptsOnly(NormalizedTranscriptDTO transcript) {
+        List<TranscriptMessageViewDTO> messages = transcript.getMessages();
+        return messages != null && !messages.isEmpty() && messages.stream().allMatch(m -> "user".equals(m.getRole()));
     }
 
     /// A tool's file path relative to the repository root; null for a file outside it (e.g. a scratch directory)
@@ -290,35 +326,30 @@ public class SessionServiceImpl implements SessionService {
         return p.startsWith("./") ? p.substring(2) : p;
     }
 
-    /// First non-blank line of a prompt line's text, at most 500 characters (the preview column holds 512)
-    private String promptFirstLine(String line) {
+    /// The complete text of a transcript's prompt line; null when it has none
+    private String promptText(String line) {
         try {
             JsonNode n = objectMapper.readTree(line);
-            JsonNode content = n.has("message") ? n.path("message").path("content") : n.path("content");
-            String text = null;
-            if (content.isTextual()) {
-                text = content.asText();
-            } else if (content.isArray()) {
-                for (JsonNode block : content) {
-                    if (block.hasNonNull("text")) {
-                        text = block.get("text").asText();
-                        break;
-                    }
-                }
-            }
-            if (text == null) {
-                return null;
-            }
-            for (String l : text.split("\\R")) {
-                if (!l.isBlank()) {
-                    String t = l.strip();
-                    return t.length() > 500 ? t.substring(0, 500) : t;
-                }
-            }
-            return null;
+            return promptText(n.has("message") ? n.path("message").path("content") : n.path("content"));
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /// The text of a prompt's content: a string, or blocks whose texts are joined (others, e.g. images, are skipped)
+    static String promptText(JsonNode content) {
+        List<String> texts = new java.util.ArrayList<>();
+        if (content.isTextual()) {
+            texts.add(content.asText());
+        } else if (content.isArray()) {
+            for (JsonNode block : content) {
+                if (block.hasNonNull("text")) {
+                    texts.add(block.get("text").asText());
+                }
+            }
+        }
+        String text = String.join("\n", texts).strip();
+        return text.isEmpty() ? null : text;
     }
 
     /// Lines of a JSONL transcript; null when it is not one (a single JSON document, plain text...)

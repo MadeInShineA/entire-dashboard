@@ -86,6 +86,66 @@ public class TranscriptGitDiffer {
         }
     }
 
+    /// Add the files the session touched that no tool call of the transcript names, with their diff from the commits:
+    /// files edited through the shell (sed, a script...) leave no edit to show.
+    /// @param commitShas the checkpoint's commits on its branch, oldest first
+    /// @param filesTouched the session's files, relative to the git root; those no commit changed are left out
+    public void addCommittedFiles(NormalizedTranscriptDTO dto, Long repoId, List<String> commitShas, List<String> filesTouched) {
+        if (dto == null || repoId == null || commitShas == null || filesTouched == null || filesTouched.isEmpty()) return;
+        List<TranscriptMessageViewDTO> messages = dto.getMessages() != null ? dto.getMessages() : List.of();
+        List<TranscriptFileChangeSummaryDTO> fileChanges =
+                new ArrayList<>(dto.getFileChanges() != null ? dto.getFileChanges() : List.of());
+        List<String> listed = fileChanges.stream()
+                .map(TranscriptFileChangeSummaryDTO::getFile)
+                .filter(f -> f != null && !f.isEmpty())
+                .map(f -> resolveGitPath(messages, f, dto.getProjectRoot()))
+                .toList();
+        Map<String, Map<String, CheckpointGitReader.LineStats>> statsBySha = new HashMap<>();
+        List<TranscriptFileDiffDTO> diffs = new ArrayList<>();
+        for (String path : filesTouched) {
+            // A listed path can lack its first folders (agent started in a subfolder): compare the ends too, unless
+            // it is itself another of the session's files (README.md and docs/README.md)
+            if (listed.stream().anyMatch(l -> l.equals(path) || (path.endsWith("/" + l) && !filesTouched.contains(l)))) {
+                continue;
+            }
+            String first = null;
+            String last = null;
+            int additions = 0;
+            int deletions = 0;
+            for (String sha : commitShas) {
+                CheckpointGitReader.LineStats stats = statsBySha.computeIfAbsent(sha,
+                        s -> gitReader.getCommitFileLineStats(repoId, s).orElse(Map.of())).get(path);
+                if (stats != null) {
+                    first = first == null ? sha : first;
+                    last = sha;
+                    additions += stats.additions();
+                    deletions += stats.deletions();
+                }
+            }
+            if (first == null) continue;
+
+            TranscriptFileDiffDTO diff = new TranscriptFileDiffDTO();
+            diff.setFile(path);
+            // Empty before: the file was created; empty after: it was deleted
+            diff.setBefore(gitReader.getParentCommitSha(repoId, first)
+                    .flatMap(parent -> gitReader.getFileContent(repoId, parent, path)).orElse(""));
+            diff.setAfter(gitReader.getFileContent(repoId, last, path).orElse(""));
+            diff.setAdditions(additions);
+            diff.setDeletions(deletions);
+            diffs.add(diff);
+
+            TranscriptFileChangeSummaryDTO change = new TranscriptFileChangeSummaryDTO();
+            change.setFile(path);
+            change.setAdditions(additions);
+            change.setDeletions(deletions);
+            fileChanges.add(change);
+        }
+        if (!diffs.isEmpty()) {
+            dto.setFileChanges(fileChanges);
+            dto.setCommittedDiffs(diffs);
+        }
+    }
+
     private static boolean anyMessageHasDiff(List<TranscriptMessageViewDTO> messages, String file) {
         for (TranscriptMessageViewDTO m : messages) {
             List<TranscriptFileDiffDTO> diffs = m.getDiffs();

@@ -12,6 +12,7 @@ import com.mzfuture.entire.checkpoint.entity.QCheckpoint;
 import com.mzfuture.entire.checkpoint.mapper.CheckpointMapper;
 import com.mzfuture.entire.checkpoint.repository.CheckpointFilterRepository;
 import com.mzfuture.entire.checkpoint.repository.CheckpointRepository;
+import com.mzfuture.entire.checkpoint.repository.SessionRepository;
 import com.mzfuture.entire.checkpoint.service.CheckpointService;
 import com.mzfuture.entire.common.exception.Errors;
 import com.mzfuture.entire.gitrepo.entity.Repo;
@@ -39,17 +40,20 @@ public class CheckpointServiceImpl implements CheckpointService {
     private final CheckpointFilterRepository filterRepository;
     private final CheckpointMapper checkpointMapper;
     private final RepoRepository repoRepository;
+    private final SessionRepository sessionRepository;
     private final Map<RepositoryPlatform, GitPlatformAdapter> platformAdapters;
 
     public CheckpointServiceImpl(CheckpointRepository checkpointRepository,
                                  CheckpointFilterRepository filterRepository,
                                  CheckpointMapper checkpointMapper,
                                  RepoRepository repoRepository,
+                                 SessionRepository sessionRepository,
                                  List<GitPlatformAdapter> adapters) {
         this.checkpointRepository = checkpointRepository;
         this.filterRepository = filterRepository;
         this.checkpointMapper = checkpointMapper;
         this.repoRepository = repoRepository;
+        this.sessionRepository = sessionRepository;
         this.platformAdapters = adapters.stream()
                 .collect(Collectors.toMap(GitPlatformAdapter::getPlatform, a -> a));
     }
@@ -63,6 +67,7 @@ public class CheckpointServiceImpl implements CheckpointService {
         log.info("Updated checkpoint successfully, ID: {}, checkpointId: {}", saved.getId(), saved.getCheckpointId());
         CheckpointDTO dto = checkpointMapper.toDTO(saved);
         enrichCommitUrl(dto);
+        enrichPromptsOnly(List.of(dto));
         return dto;
     }
 
@@ -72,6 +77,7 @@ public class CheckpointServiceImpl implements CheckpointService {
                 .orElseThrow(() -> Errors.NOT_FOUND.toException("Checkpoint not found, ID: " + id));
         CheckpointDTO dto = checkpointMapper.toDTO(entity);
         enrichCommitUrl(dto);
+        enrichPromptsOnly(List.of(dto));
         return dto;
     }
 
@@ -112,7 +118,17 @@ public class CheckpointServiceImpl implements CheckpointService {
         var page = checkpointRepository.findAll(b, pageable);
         var rows = checkpointMapper.toRows(page.toList());
         enrichCommitUrls(rows);
+        enrichPromptsOnly(rows);
         return new PageImpl<>(rows, pageable, page.getTotalElements());
+    }
+
+    /// Mark the checkpoints recorded without any reply of the agent
+    private void enrichPromptsOnly(List<CheckpointDTO> dtos) {
+        if (dtos.isEmpty()) {
+            return;
+        }
+        Set<Long> promptsOnly = sessionRepository.findPromptsOnlyCheckpointIds(dtos.stream().map(CheckpointDTO::getId).toList());
+        dtos.forEach(dto -> dto.setPromptsOnly(promptsOnly.contains(dto.getId())));
     }
 
     private void enrichCommitUrl(CheckpointDTO dto) {
@@ -165,6 +181,7 @@ public class CheckpointServiceImpl implements CheckpointService {
     public List<CheckpointDTO> toDTOs(List<Checkpoint> checkpoints) {
         List<CheckpointDTO> rows = checkpointMapper.toRows(checkpoints);
         enrichCommitUrls(rows);
+        enrichPromptsOnly(rows);
         return rows;
     }
 

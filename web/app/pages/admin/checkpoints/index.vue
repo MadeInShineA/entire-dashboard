@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { checkpointApi } from '~/features/checkpoint/api/checkpoint.api'
 import CheckpointSearchForm from '~/features/checkpoint/components/CheckpointSearchForm.vue'
 import CheckpointTable from '~/features/checkpoint/components/CheckpointTable.vue'
 import { useCheckpointSearch } from '~/features/checkpoint/composables/useCheckpointSearch'
@@ -28,7 +29,7 @@ const {
   onPageChange,
   resetFilters,
   pageSizeOptions,
-} = useCheckpointSearch()
+} = useCheckpointSearch(checkpointApi.search)
 </script>
 
 <template>

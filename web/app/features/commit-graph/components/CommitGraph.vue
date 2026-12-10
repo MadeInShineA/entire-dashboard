@@ -14,6 +14,8 @@ const props = defineProps<{
   defaultBranch?: string | null
   /** Fade commits without a checkpoint so the AI ones stand out */
   dimPlain?: boolean
+  /** What a commit's AI work is shown as */
+  groupBy: GroupBy
 }>()
 
 const emit = defineEmits<{ open: [commit: GraphCommit] }>()
@@ -44,6 +46,17 @@ function edgePath(e: GraphEdge, row: number): string {
 }
 
 const hovered = ref<string | null>(null)
+
+/** Sessions of the hovered commit: their other commits are marked when showing sessions */
+const hoveredSessions = computed(() =>
+  new Set(props.groupBy === 'sessions' ? props.commits.find((c) => c.sha === hovered.value)?.sessionIds : [])
+)
+const sharesSession = (c: GraphCommit) => c.sessionIds.some((id) => hoveredSessions.value.has(id))
+
+/** Checkpoints without session data are shown as checkpoints */
+const showSessions = (c: GraphCommit) => props.groupBy === 'sessions' && c.sessionIds.length > 0
+/** Sessions or checkpoints on a commit */
+const itemCount = (c: GraphCommit) => showSessions(c) ? c.sessionIds.length : c.checkpoints.length
 
 const firstAgent = (c: GraphCommit) => c.checkpoints.find((cp) => cp.agent)?.agent ?? null
 /**
@@ -118,6 +131,7 @@ function tooltip(c: GraphCommit) {
         class="flex items-center gap-3 pr-2 border-b border-default/40 text-sm transition-opacity"
         :class="[
           row.commit.checkpoints.length ? 'cursor-pointer hover:bg-elevated/70' : 'hover:bg-elevated/40',
+          sharesSession(row.commit) ? 'bg-primary/10' : '',
           dimPlain && !row.commit.checkpoints.length && hovered !== row.commit.sha ? 'opacity-45' : '',
         ]"
         :style="{ height: `${ROW}px`, paddingLeft: `${graphWidth}px` }"
@@ -145,12 +159,14 @@ function tooltip(c: GraphCommit) {
         </div>
 
         <div v-if="row.commit.checkpoints.length" class="flex items-center gap-2 shrink-0">
+          <IncompleteBadge v-if="row.commit.promptsOnly" />
+          <span v-if="showSessions(row.commit)" class="font-mono text-xs text-muted">{{ row.commit.sessionIds[0]!.slice(0, 8) }}</span>
           <AgentBadge :agent="firstAgent(row.commit)" />
           <UTooltip
-            v-if="row.commit.checkpoints.length > 1"
-            :text="`${row.commit.checkpoints.length} checkpoints on this commit: click the row to see them all`"
+            v-if="itemCount(row.commit) > 1"
+            :text="`${itemCount(row.commit)} ${showSessions(row.commit) ? 'sessions' : 'checkpoints'} on this commit: click the row to see them all`"
           >
-            <span class="text-xs text-muted tabular-nums">+{{ row.commit.checkpoints.length - 1 }}</span>
+            <span class="text-xs text-muted tabular-nums">+{{ itemCount(row.commit) - 1 }}</span>
           </UTooltip>
           <UTooltip
             v-if="commitTokens(row.commit).tokens"

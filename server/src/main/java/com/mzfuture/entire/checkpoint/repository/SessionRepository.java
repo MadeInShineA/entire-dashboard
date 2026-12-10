@@ -11,6 +11,17 @@ public interface SessionRepository extends JpaRepository<Session, Long> {
     /// Find all sessions for a checkpoint, ordered by session_index
     List<Session> findByCheckpointIdOrderBySessionIndexAsc(Long checkpointId);
 
+    /// Sessions of any of the given checkpoints (Checkpoint.id)
+    List<Session> findByCheckpointIdIn(java.util.Collection<Long> checkpointIds);
+
+    /// Those of the given checkpoints (Checkpoint.id) whose sessions all hold prompts but no reply of the agent
+    @org.springframework.data.jpa.repository.Query("""
+            SELECT s.checkpointId FROM Session s WHERE s.checkpointId IN :checkpointIds
+            GROUP BY s.checkpointId HAVING MIN(CASE WHEN s.promptsOnly = true THEN 1 ELSE 0 END) = 1
+            """)
+    java.util.Set<Long> findPromptsOnlyCheckpointIds(
+            @org.springframework.data.repository.query.Param("checkpointIds") java.util.Collection<Long> checkpointIds);
+
     /// Find by checkpoint and session index (for upsert)
     Optional<Session> findByCheckpointIdAndSessionIndex(Long checkpointId, Integer sessionIndex);
 

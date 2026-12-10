@@ -19,6 +19,8 @@ export interface CheckpointDTO {
   tokenUsage?: number
   agent?: string
   commitUrl?: string
+  /** Incomplete: only prompts were recorded in its sessions, without any reply of the agent */
+  promptsOnly?: boolean
   createdAt?: number
   updatedAt?: number
 }

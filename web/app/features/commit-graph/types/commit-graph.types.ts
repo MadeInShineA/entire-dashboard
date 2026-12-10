@@ -15,6 +15,10 @@ export interface GraphCommit {
   refs: string[]
   /** AI checkpoints linked to this commit, in the order they were made */
   checkpoints: CheckpointDTO[]
+  /** Agent sessions those checkpoints were made in */
+  sessionIds: string[]
+  /** Only prompts were recorded in those sessions, without any reply of the agent */
+  promptsOnly: boolean
   /**
    * Each checkpoint's share of this commit's lines (a checkpoint's own additions/deletions are its totals over all
    * its commits); missing for checkpoints sync has not linked to the commit yet

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import type { FileSession } from '../types/file-history.types'
+import { promptLabel } from '~/features/checkpoint/utils/prompt'
+import { rowsOf } from '../utils/group-sessions'
 import { sessionColorVar } from '../utils/session-colors'
 import { formatDate } from '~/shared/utils/format'
 
@@ -21,8 +23,8 @@ const emit = defineEmits<{
   viewAt: [row: FileSession]
 }>()
 
-const isViewed = (row: FileSession) => !!props.viewedSha && row.checkpoint.commitSha === props.viewedSha
-const isLater = (row: FileSession) => props.viewedTime != null && row.checkpoint.commitTime > props.viewedTime
+const isViewed = (row: FileSession) => !!props.viewedSha && rowsOf(row).some((r) => r.checkpoint.commitSha === props.viewedSha)
+const isLater = (row: FileSession) => props.viewedTime != null && rowsOf(row).every((r) => r.checkpoint.commitTime > props.viewedTime!)
 
 function toggle(row: FileSession) {
   const key = props.keyOf(row)
@@ -60,6 +62,7 @@ function toggle(row: FileSession) {
           <UBadge v-if="row.session?.agent || row.checkpoint.agent" size="sm" variant="subtle" color="neutral">
             {{ row.session?.agent || row.checkpoint.agent }}
           </UBadge>
+          <IncompleteBadge v-if="row.session?.promptsOnly" />
           <UBadge v-if="isViewed(row)" size="sm" variant="solid" color="info" icon="i-lucide-history">viewing</UBadge>
           <UBadge v-if="isLater(row)" size="sm" variant="outline" color="neutral">later</UBadge>
           <UBadge v-else-if="row.currentLines > 0" size="sm" variant="soft" color="primary">
@@ -71,20 +74,21 @@ function toggle(row: FileSession) {
           </UTooltip>
         </div>
         <p class="text-sm text-default truncate" :title="row.session?.promptPreview || ''">
-          {{ row.session?.promptPreview || row.checkpoint.commitMessage?.split('\n')[0] }}
+          {{ promptLabel(row.session?.promptPreview) || row.checkpoint.commitMessage?.split('\n')[0] }}
         </p>
         <p class="text-xs text-muted truncate">
+          <template v-if="rowsOf(row).length > 1">{{ rowsOf(row).length }} checkpoints · latest: </template>
           <span class="font-mono">{{ row.checkpoint.commitSha?.slice(0, 7) }}</span>
           {{ row.checkpoint.commitMessage?.split('\n')[0] }}
         </p>
       </div>
-      <UTooltip text="View the file at this checkpoint">
+      <UTooltip :text="row.merged ? 'View the file after this session' : 'View the file at this checkpoint'">
         <UButton
           icon="i-lucide-history"
           size="xs"
           :color="isViewed(row) ? 'info' : 'neutral'"
           :variant="isViewed(row) ? 'soft' : 'ghost'"
-          aria-label="View the file at this checkpoint"
+          :aria-label="row.merged ? 'View the file after this session' : 'View the file at this checkpoint'"
           :disabled="!row.checkpoint.commitSha"
           @click.stop="emit('viewAt', row)"
         />
@@ -94,7 +98,7 @@ function toggle(row: FileSession) {
         size="xs"
         color="neutral"
         variant="ghost"
-        aria-label="Open session transcript and diff"
+        :aria-label="row.merged ? 'Open session' : 'Open session transcript and diff'"
         @click.stop="emit('open', row)"
       />
     </li>

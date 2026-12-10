@@ -4,10 +4,12 @@ import com.mzfuture.entire.checkpoint.dto.response.CheckpointDTO;
 import com.mzfuture.entire.checkpoint.dto.response.CommitGraphDTO;
 import com.mzfuture.entire.checkpoint.entity.Checkpoint;
 import com.mzfuture.entire.checkpoint.entity.CheckpointCommit;
+import com.mzfuture.entire.checkpoint.entity.Session;
 import com.mzfuture.entire.checkpoint.git.CheckpointGitReader;
 import com.mzfuture.entire.checkpoint.git.CheckpointTrailer;
 import com.mzfuture.entire.checkpoint.repository.CheckpointCommitRepository;
 import com.mzfuture.entire.checkpoint.repository.CheckpointRepository;
+import com.mzfuture.entire.checkpoint.repository.SessionRepository;
 import com.mzfuture.entire.checkpoint.service.CheckpointService;
 import com.mzfuture.entire.checkpoint.service.CommitGraphService;
 import com.mzfuture.entire.gitrepo.entity.Repo;
@@ -20,6 +22,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -42,6 +45,7 @@ public class CommitGraphServiceImpl implements CommitGraphService {
     private final CheckpointGitReader gitReader;
     private final CheckpointRepository checkpointRepository;
     private final CheckpointCommitRepository checkpointCommitRepository;
+    private final SessionRepository sessionRepository;
     private final CheckpointService checkpointService;
     private final RepoRepository repoRepository;
     private final List<GitPlatformAdapter> platformAdapters;
@@ -49,12 +53,14 @@ public class CommitGraphServiceImpl implements CommitGraphService {
     public CommitGraphServiceImpl(CheckpointGitReader gitReader,
                                   CheckpointRepository checkpointRepository,
                                   CheckpointCommitRepository checkpointCommitRepository,
+                                  SessionRepository sessionRepository,
                                   CheckpointService checkpointService,
                                   RepoRepository repoRepository,
                                   List<GitPlatformAdapter> platformAdapters) {
         this.gitReader = gitReader;
         this.checkpointRepository = checkpointRepository;
         this.checkpointCommitRepository = checkpointCommitRepository;
+        this.sessionRepository = sessionRepository;
         this.checkpointService = checkpointService;
         this.repoRepository = repoRepository;
         this.platformAdapters = platformAdapters;
@@ -143,6 +149,19 @@ public class CommitGraphServiceImpl implements CommitGraphService {
                 linksByCheckpoint.computeIfAbsent(link.getCheckpointId(), k -> new ArrayList<>()).add(link);
             }
         }
+        Map<Long, Set<String>> sessionIdsByCheckpoint = new HashMap<>();
+        // Checkpoints with at least one session holding the agent's replies
+        Set<Long> withReplies = new HashSet<>();
+        if (!linked.isEmpty()) {
+            for (Session s : sessionRepository.findByCheckpointIdIn(linked.stream().map(Checkpoint::getId).toList())) {
+                if (!Boolean.TRUE.equals(s.getPromptsOnly())) {
+                    withReplies.add(s.getCheckpointId());
+                }
+                if (s.getSessionId() != null) {
+                    sessionIdsByCheckpoint.computeIfAbsent(s.getCheckpointId(), k -> new LinkedHashSet<>()).add(s.getSessionId());
+                }
+            }
+        }
         Map<Long, CheckpointDTO> dtoById = new HashMap<>();
         for (CheckpointDTO dto : checkpointService.toDTOs(new ArrayList<>(linked))) {
             dtoById.put(dto.getId(), dto);
@@ -176,6 +195,10 @@ public class CommitGraphServiceImpl implements CommitGraphService {
             // In the order they were made: ULIDs (CLI 0.13+) sort by creation time
             cps.sort(Comparator.comparing(CheckpointDTO::getCheckpointId, Comparator.nullsLast(String::compareTo)));
             dto.setCheckpoints(cps);
+            dto.setSessionIds(cps.stream()
+                    .flatMap(cp -> sessionIdsByCheckpoint.getOrDefault(cp.getId(), Set.of()).stream())
+                    .distinct().toList());
+            dto.setPromptsOnly(!dto.getSessionIds().isEmpty() && cps.stream().noneMatch(cp -> withReplies.contains(cp.getId())));
             List<CommitGraphDTO.CheckpointShareDTO> shares = new ArrayList<>();
             Map<Long, CheckpointCommit> links = linkBySha.getOrDefault(c.commitSha(), Map.of());
             for (CheckpointDTO cp : cps) {

@@ -12,6 +12,7 @@ import com.mzfuture.entire.checkpoint.git.CommitLineSplitter;
 import com.mzfuture.entire.checkpoint.entity.Session;
 import com.mzfuture.entire.checkpoint.parser.CheckpointMetadataParser;
 import com.mzfuture.entire.checkpoint.parser.CheckpointParseResult;
+import com.mzfuture.entire.checkpoint.parser.FilesTouched;
 import com.mzfuture.entire.checkpoint.parser.SessionMetadataParser;
 import com.mzfuture.entire.checkpoint.parser.SessionParseResult;
 import com.mzfuture.entire.checkpoint.repository.CheckpointCommitRepository;
@@ -294,20 +295,29 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         //   "yes"), its first can date back to earlier checkpoints of the session;
         // - add the files that part edited to files_touched, which Entire leaves incomplete (empty for some
         //   checkpoints): line shares and the Files page rely on it.
+        Map<Long, Set<String>> changedByCheckpoint = new HashMap<>();
+        Map<Long, String> branchByCheckpoint = new HashMap<>();
+        drafts.forEach((checkpoint, linkDrafts) -> {
+            Set<String> changed = new HashSet<>(metadataParser.parseFilesTouched(metadataById.get(checkpoint.getCheckpointId())));
+            linkDrafts.forEach(d -> changed.addAll(gitReader.getChangedPaths(repoId, d.link().getCommitSha())));
+            changedByCheckpoint.put(checkpoint.getId(), changed);
+            branchByCheckpoint.put(checkpoint.getId(), checkpoint.getBranch());
+        });
+        Map<String, Set<String>> filesByBranch = new HashMap<>();
+        // What the tool calls of each checkpoint (Checkpoint.id) were given
+        Map<Long, String> toolInputs = new HashMap<>();
         for (Long sessionId : syncedSessionIds) {
             sessionService.ownPart(sessionId).ifPresent(part -> sessionRepository.findById(sessionId).ifPresent(s -> {
                 if (part.promptPreview() != null) {
                     s.setPromptPreview(part.promptPreview());
                 }
-                Set<String> files = new LinkedHashSet<>(sessionFiles(s));
-                if (files.addAll(part.editedFiles())) {
-                    try {
-                        s.setFilesTouchedJson(objectMapper.writeValueAsString(files));
-                        s.setFilesTouchedCount(files.size());
-                    } catch (Exception e) {
-                        log.debug("files_touched update failed for session {}: {}", sessionId, e.getMessage());
-                    }
-                }
+                s.setPromptsOnly(part.promptsOnly());
+                toolInputs.merge(s.getCheckpointId(), part.toolInputs(), String::concat);
+                String branch = branchByCheckpoint.get(s.getCheckpointId());
+                Set<String> existing = branch == null ? Set.of() : filesByBranch.computeIfAbsent(branch,
+                        name -> new HashSet<>(gitReader.listFiles(repoId, name).files()));
+                addFiles(s, FilesTouched.inRepository(part.editedFiles(),
+                        changedByCheckpoint.getOrDefault(s.getCheckpointId(), Set.of()), existing));
                 sessionRepository.save(s);
             }));
         }
@@ -316,6 +326,9 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         Map<String, Set<String>> touchedById = new HashMap<>();
         java.util.function.Function<String, Set<String>> touchedOf = id -> touchedById.computeIfAbsent(id,
                 k -> filesTouchedBy(repoId, k, metadataById.get(k)));
+        // Files taken from the commits of the checkpoints Entire lists none for. Added to their sessions only after
+        // the loop: the shares must rest on what each checkpoint is known to have touched, not on these guesses.
+        Map<Long, Set<String>> committedFiles = new LinkedHashMap<>();
         for (Map.Entry<Checkpoint, List<LinkDraft>> e : drafts.entrySet()) {
             Checkpoint checkpoint = e.getKey();
             int additions = 0;
@@ -335,10 +348,17 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             }
             checkpoint.setAdditions(anyStats ? additions : null);
             checkpoint.setDeletions(anyStats ? deletions : null);
+            if (metadataParser.parseFilesTouched(metadataById.get(checkpoint.getCheckpointId())).isEmpty()) {
+                Set<String> files = committedFiles(checkpoint.getCheckpointId(), e.getValue(), fileStatsBySha, touchedOf,
+                        toolInputs.getOrDefault(checkpoint.getId(), ""));
+                checkpoint.setFilesTouched(files.size());
+                committedFiles.put(checkpoint.getId(), files);
+            }
             checkpointRepository.save(checkpoint);
             checkpointCommitRepository.deleteByCheckpointId(checkpoint.getId());
             checkpointCommitRepository.saveAll(e.getValue().stream().map(LinkDraft::link).toList());
         }
+        committedFiles.forEach(this::addFilesToSessions);
 
         // Consistency: update state by branch only after all success (within transaction, any step failure rolls back entirely)
         long now = System.currentTimeMillis();
@@ -428,6 +448,59 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
         return files;
     }
 
+    /// The files a checkpoint changed according to its commits on its branch, for a checkpoint Entire lists no files
+    /// for (e.g. edited by a script run in the shell). In a commit it shares with other checkpoints, only the files its
+    /// conversation edited, and those its tool calls name that no other checkpoint is known to have touched.
+    private static Set<String> committedFiles(String checkpointId, List<LinkDraft> linkDrafts,
+                                              Map<String, Map<String, CheckpointGitReader.LineStats>> fileStatsBySha,
+                                              java.util.function.Function<String, Set<String>> touchedOf,
+                                              String toolInputs) {
+        Set<String> files = new LinkedHashSet<>();
+        for (LinkDraft d : linkDrafts) {
+            Map<String, CheckpointGitReader.LineStats> fileStats = fileStatsBySha.get(d.link().getCommitSha());
+            if (fileStats == null || !Boolean.TRUE.equals(d.link().getOnBranch())) {
+                continue;
+            }
+            for (String path : fileStats.keySet()) {
+                boolean alone = d.sharers().stream().allMatch(checkpointId::equals);
+                if (alone || touchedOf.apply(checkpointId).contains(path)
+                        || FilesTouched.names(toolInputs, path)
+                        && d.sharers().stream().noneMatch(id -> touchedOf.apply(id).contains(path))) {
+                    files.add(path);
+                }
+            }
+        }
+        return files;
+    }
+
+    /// Add files to a checkpoint's sessions, except those one of them already lists. With several sessions nothing
+    /// tells which one changed the others: they are added to all.
+    private void addFilesToSessions(Long checkpointId, Set<String> files) {
+        List<Session> sessions = sessionRepository.findByCheckpointIdOrderBySessionIndexAsc(checkpointId);
+        Set<String> missing = new LinkedHashSet<>(files);
+        sessions.forEach(s -> sessionFiles(s).forEach(missing::remove));
+        if (missing.isEmpty()) {
+            return;
+        }
+        for (Session s : sessions) {
+            addFiles(s, missing);
+            sessionRepository.save(s);
+        }
+    }
+
+    /// Add files to a session's files_touched; the caller saves it
+    private void addFiles(Session s, java.util.Collection<String> added) {
+        Set<String> files = new LinkedHashSet<>(sessionFiles(s));
+        if (files.addAll(added)) {
+            try {
+                s.setFilesTouchedJson(objectMapper.writeValueAsString(files));
+                s.setFilesTouchedCount(files.size());
+            } catch (Exception e) {
+                log.debug("files_touched update failed for session {}: {}", s.getId(), e.getMessage());
+            }
+        }
+    }
+
     /// A session's files_touched list
     private List<String> sessionFiles(Session s) {
         String json = s.getFilesTouchedJson();
@@ -509,7 +582,7 @@ public class CheckpointSyncServiceImpl implements CheckpointSyncService {
             String promptPreview = null;
             if (StrUtil.isNotBlank(promptPath)) {
                 Optional<String> promptOpt = gitReader.getFileContent(repoId, metadataRevision, promptPath);
-                promptPreview = sessionMetadataParser.getLastPromptPreview(promptOpt.orElse(null));
+                promptPreview = sessionMetadataParser.getLastPrompt(promptOpt.orElse(null));
             }
             parsed.setPromptPreview(promptPreview);
 

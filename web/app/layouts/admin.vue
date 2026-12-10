@@ -31,6 +31,17 @@ const items: NavigationMenuItem[] = [
     },
   },
   {
+    label: 'Sessions',
+    icon: 'i-lucide-messages-square',
+    to: '/admin/sessions',
+    exact: false,
+    onSelect: () => {
+      if (import.meta.client && window.innerWidth < 1024) {
+        open.value = false
+      }
+    },
+  },
+  {
     label: 'Checkpoints',
     icon: 'i-lucide-git-commit',
     to: '/admin/checkpoints',

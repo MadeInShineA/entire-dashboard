@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import CheckpointDetailSlideover from '~/features/checkpoint/components/CheckpointDetailSlideover.vue'
+import SessionDetailSlideover from '~/features/checkpoint/components/SessionDetailSlideover.vue'
 import CommitGraph from '~/features/commit-graph/components/CommitGraph.vue'
 import { commitGraphApi } from '~/features/commit-graph/api/commit-graph.api'
 import { fileHistoryApi } from '~/features/file-history/api/file-history.api'
@@ -42,6 +43,9 @@ const graph = ref<CommitGraphData | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
 
+const { groupBy } = useGroupBy()
+const { open: sessionOpen, sessions: detailSessions, show: showSessions } = useSessionDetail()
+
 const detailOpen = ref(false)
 const detailCheckpoint = ref<CheckpointDTO | null>(null)
 const detailCommit = ref<GraphCommit | null>(null)
@@ -55,7 +59,8 @@ const stats = computed(() => {
   const commits = graph.value?.commits ?? []
   const withCp = commits.filter((c) => c.checkpoints.length).length
   const cps = commits.reduce((n, c) => n + c.checkpoints.length, 0)
-  return { commits: commits.length, withCp, cps, share: commits.length ? Math.round((withCp / commits.length) * 100) : 0 }
+  const sessions = new Set(commits.flatMap((c) => c.sessionIds)).size
+  return { commits: commits.length, withCp, cps, sessions, share: commits.length ? Math.round((withCp / commits.length) * 100) : 0 }
 })
 
 // ---- URL <-> state ---------------------------------------------------------
@@ -120,9 +125,13 @@ function loadMore() {
   load()
 }
 
-/** Open a commit's checkpoints: the first one, with all of them listed when there are several */
+/** Open a commit's sessions or checkpoints: the first one, with all of them listed when there are several */
 function openCommit(commit: GraphCommit) {
   detailCommit.value = commit
+  if (groupBy.value === 'sessions' && commit.sessionIds.length && repoId.value != null) {
+    showSessions(repoId.value, commit.sessionIds)
+    return
+  }
   detailCheckpoint.value = commit.checkpoints[0] ?? null
   detailOpen.value = true
 }
@@ -176,6 +185,7 @@ onMounted(async () => {
             :disabled="!branchItems.length"
             @update:model-value="onBranchesChange($event as string[])"
           />
+          <GroupByToggle />
           <USwitch v-model="dimPlain" label="Highlight AI commits" />
           <USwitch
             v-if="graph?.pagesBranch"
@@ -187,7 +197,9 @@ onMounted(async () => {
 
           <p v-if="graph && stats.commits" class="ml-auto text-sm text-muted">
             <span class="text-highlighted font-semibold">{{ stats.withCp }}</span>
-            of {{ stats.commits }} commits ({{ stats.share }}%) carry an AI checkpoint
+            of {{ stats.commits }} commits ({{ stats.share }}%)
+            <template v-if="groupBy === 'sessions'">come from {{ stats.sessions }} AI session{{ stats.sessions === 1 ? '' : 's' }}</template>
+            <template v-else>carry an AI checkpoint</template>
           </p>
         </div>
 
@@ -207,12 +219,18 @@ onMounted(async () => {
               :commits="graph.commits"
               :default-branch="graph.defaultBranch"
               :dim-plain="dimPlain"
+              :group-by="groupBy"
               @open="openCommit"
             />
           </div>
           <div class="flex items-center justify-between gap-3 text-xs text-muted">
             <span>
-              Nodes with an agent symbol are commits linked to an AI checkpoint: click the row to open its checkpoints and sessions.
+              <template v-if="groupBy === 'sessions'">
+                Nodes with an agent symbol are commits made in an AI session: click the row to open the session, hover it to mark the session's other commits.
+              </template>
+              <template v-else>
+                Nodes with an agent symbol are commits linked to an AI checkpoint: click the row to open its checkpoints and sessions.
+              </template>
               Hover a row for the full message.
             </span>
             <UButton
@@ -236,6 +254,7 @@ onMounted(async () => {
         :commit-shares="detailCommit?.checkpointShares"
         :commit-sha="detailCommit?.sha"
       />
+      <SessionDetailSlideover v-model:open="sessionOpen" :sessions="detailSessions" :commit-sha="detailCommit?.sha" />
     </template>
   </UDashboardPanel>
 </template>

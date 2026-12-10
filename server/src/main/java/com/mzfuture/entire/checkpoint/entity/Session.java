@@ -71,8 +71,12 @@ public class Session extends BaseEntity {
     /// Attribution: agent percentage
     private BigDecimal agentPercentage;
 
-    /// First line of prompt.txt for list preview
+    /// Complete prompt the session's part of the conversation opens with
     private String promptPreview;
+
+    /// The transcript holds prompts but no reply of the agent: a checkpoint made by hand from excerpts of a
+    /// conversation, not by Entire's hooks. Null when unknown.
+    private Boolean promptsOnly;
 
     /// Token usage: prompt-cache writes
     private Long cacheCreationTokens;

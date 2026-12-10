@@ -2,7 +2,13 @@ package com.mzfuture.entire.checkpoint.controller;
 
 import com.mzfuture.entire.checkpoint.dto.response.NormalizedTranscriptDTO;
 import com.mzfuture.entire.checkpoint.dto.response.SessionDTO;
+import com.mzfuture.entire.checkpoint.dto.request.CheckpointFilterParams;
+import com.mzfuture.entire.checkpoint.dto.response.SessionSummaryDTO;
+import com.mzfuture.entire.checkpoint.service.SessionSearchService;
 import com.mzfuture.entire.checkpoint.service.SessionService;
+import com.mzfuture.entire.common.dto.PagerPayload;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 import com.mzfuture.entire.common.dto.IdPayload;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -27,6 +33,24 @@ import java.util.List;
 public class SessionController {
 
     private final SessionService sessionService;
+    private final SessionSearchService sessionSearchService;
+
+    @GetMapping("/search")
+    @Operation(summary = "Search agent sessions", description = "Agent sessions with at least one checkpoint matching the filters, with all their checkpoints and commits, latest commit first, paginated")
+    public PagerPayload<SessionSummaryDTO> search(
+            @ModelAttribute @Valid CheckpointFilterParams params,
+            @PageableDefault(size = 20) Pageable pageable) {
+        return new PagerPayload<>(sessionSearchService.search(params, pageable), pageable);
+    }
+
+    @GetMapping("/summary")
+    @Operation(summary = "Get agent session", description = "One agent session of a repository with all its checkpoints and commits")
+    public SessionSummaryDTO summary(
+            @RequestParam Long repoId,
+            @Parameter(description = "Agent session ID (Session.sessionId)")
+            @RequestParam String sessionId) {
+        return sessionSearchService.get(repoId, sessionId);
+    }
 
     @GetMapping("/get")
     @Operation(summary = "Get session", description = "Get session by ID")

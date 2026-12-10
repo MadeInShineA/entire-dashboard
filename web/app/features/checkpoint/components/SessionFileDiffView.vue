@@ -115,6 +115,8 @@ interface FragmentView {
 interface FileView {
   diff: FileDiff | null
   fragments: FragmentView[]
+  /** No edit tool call changed the file: the diff is the commit's */
+  fromCommit: boolean
 }
 
 const fileView = computed<FileView>(() => {
@@ -124,7 +126,8 @@ const fileView = computed<FileView>(() => {
   // (e.g. OpenCode). Take the last such message so multi-edit files show the final
   // state. findLast avoids building an intermediate array of every match.
   const lastMsg = messages.findLast((m) => m.diffs?.some((d) => d.file === props.file))
-  const diff = lastMsg?.diffs?.find((d) => d.file === props.file) ?? null
+  const committed = props.parsed.committedDiffs?.find((d) => d.file === props.file) ?? null
+  const diff = lastMsg?.diffs?.find((d) => d.file === props.file) ?? committed
 
   const fragments: FragmentView[] = []
   for (const m of messages) {
@@ -136,7 +139,7 @@ const fileView = computed<FileView>(() => {
     }
   }
 
-  return { diff, fragments }
+  return { diff, fragments, fromCommit: diff !== null && diff === committed }
 })
 
 const diffLines = computed(() => {
@@ -154,28 +157,66 @@ const diffLines = computed(() => {
       text: line,
     }))
 })
+
+/** Unchanged lines kept around each change; longer runs are folded */
+const CONTEXT = 3
+/** Folds opened by the user, by index of their first line */
+const unfolded = ref<Set<number>>(new Set())
+watch(() => [props.file, props.parsed], () => { unfolded.value = new Set() })
+
+/** The diff in pieces: lines to show, and folded runs of unchanged lines */
+const diffPieces = computed(() => {
+  const lines = diffLines.value
+  const near = new Uint8Array(lines.length)
+  lines.forEach((l, i) => {
+    if (l.type !== 'ctx') near.fill(1, Math.max(0, i - CONTEXT), i + CONTEXT + 1)
+  })
+  // Nothing to fold around: show the file
+  if (!near.includes(1)) near.fill(1)
+  const pieces: { start: number; folded: boolean; lines: typeof lines }[] = []
+  lines.forEach((l, i) => {
+    const last = pieces[pieces.length - 1]
+    const folded = !near[i]
+    if (last && last.folded === folded) last.lines.push(l)
+    else pieces.push({ start: i, folded, lines: [l] })
+  })
+  return pieces.map((p) => ({ ...p, folded: p.folded && !unfolded.value.has(p.start) }))
+})
 </script>
 
 <template>
   <div class="font-mono text-sm">
     <div class="text-xs text-gray-500 mb-2 truncate">{{ file }}</div>
+    <div v-if="fileView.fromCommit" class="text-xs text-gray-500 mb-2 font-sans">
+      Changed without an edit tool (e.g. a shell command): showing the changes from the commit.
+    </div>
 
     <div
       v-if="diffLines.length"
-      class="rounded border border-gray-200 dark:border-gray-700 overflow-hidden"
+      class="rounded border border-default overflow-x-auto"
     >
-      <div
-        v-for="(line, i) in diffLines"
-        :key="i"
-        class="px-3 py-0.5 whitespace-pre"
-        :class="{
-          'bg-red-500/10': line.type === 'del',
-          'bg-green-500/10': line.type === 'add',
-          'text-red-600 dark:text-red-400': line.type === 'del',
-          'text-green-600 dark:text-green-400': line.type === 'add',
-        }"
-      >
-        {{ line.text }}
+      <div class="w-fit min-w-full">
+        <template v-for="piece in diffPieces" :key="piece.start">
+          <button
+            v-if="piece.folded"
+            type="button"
+            class="block w-full px-3 py-1 text-left text-xs font-sans text-muted bg-elevated/60 hover:bg-elevated hover:text-default"
+            @click="unfolded = new Set([...unfolded, piece.start])"
+          >
+            Show {{ piece.lines.length }} unchanged line{{ piece.lines.length === 1 ? '' : 's' }}
+          </button>
+          <template v-else>
+            <div
+              v-for="(line, i) in piece.lines"
+              :key="i"
+              class="px-3 py-0.5 whitespace-pre"
+              :class="{
+                'bg-red-500/10 text-red-600 dark:text-red-400': line.type === 'del',
+                'bg-green-500/10 text-green-600 dark:text-green-400': line.type === 'add',
+              }"
+            >{{ line.text }}</div>
+          </template>
+        </template>
       </div>
     </div>
 

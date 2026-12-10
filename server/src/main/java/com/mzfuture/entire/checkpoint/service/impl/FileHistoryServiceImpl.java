@@ -72,10 +72,10 @@ public class FileHistoryServiceImpl implements FileHistoryService {
         List<String> branches = contentBranches(repoId);
         String effectiveBranch = resolveBranch(branches, branch);
 
-        Map<String, Set<Long>> sessionsByPath = new HashMap<>();
+        Map<String, Set<Session>> sessionsByPath = new HashMap<>();
         for (Session s : sessionRepository.findAllByRepoId(repoId)) {
             for (String path : filesTouched(s)) {
-                sessionsByPath.computeIfAbsent(path, p -> new HashSet<>()).add(s.getId());
+                sessionsByPath.computeIfAbsent(path, p -> new HashSet<>()).add(s);
             }
         }
 
@@ -86,7 +86,7 @@ public class FileHistoryServiceImpl implements FileHistoryService {
         Set<String> headFiles = new HashSet<>(head.files());
         Map<String, String> renames = renamesToHead(repoId, effectiveBranch, missingPaths(sessionsByPath.keySet(), head));
         renames.forEach((oldPath, newPath) -> {
-            Set<Long> moved = sessionsByPath.remove(oldPath);
+            Set<Session> moved = sessionsByPath.remove(oldPath);
             if (moved != null) {
                 sessionsByPath.computeIfAbsent(newPath, p -> new HashSet<>()).addAll(moved);
             }
@@ -94,13 +94,13 @@ public class FileHistoryServiceImpl implements FileHistoryService {
 
         Map<String, FileListDTO.FileEntryDTO> entries = new TreeMap<>();
         for (String path : head.files()) {
-            entries.put(path, entry(path, sessionsByPath.getOrDefault(path, Set.of()).size(), true));
+            entries.put(path, entry(path, sessionsByPath.getOrDefault(path, Set.of()), true));
         }
         // Files touched by sessions and deleted since: still useful to see which sessions touched them.
         // Submodule paths are not files (sessions list them when a submodule pointer changes).
-        sessionsByPath.forEach((path, ids) -> {
+        sessionsByPath.forEach((path, sessions) -> {
             if (!head.submodules().contains(path) && !headFiles.contains(path)) {
-                entries.put(path, entry(path, ids.size(), false));
+                entries.put(path, entry(path, sessions, false));
             }
         });
 
@@ -303,7 +303,9 @@ public class FileHistoryServiceImpl implements FileHistoryService {
                 rows.add(row(cdto, null, false, linesPerKey.getOrDefault(-checkpointId, 0)));
             }
         }
-        rows.sort(Comparator.comparing((FileHistoryDTO.FileSessionDTO r) -> r.getCheckpoint().getCommitTime()).reversed()
+        rows.sort(Comparator.comparing((FileHistoryDTO.FileSessionDTO r) -> r.getCheckpoint().getCommitTime())
+                // Checkpoints of a squashed commit share its time: their ids (ULID) give the order they were made in
+                .thenComparing(r -> r.getCheckpoint().getCheckpointId()).reversed()
                 .thenComparing(r -> r.getSession() != null ? r.getSession().getSessionIndex() : 0));
         dto.setSessions(rows);
         return dto;
@@ -389,10 +391,12 @@ public class FileHistoryServiceImpl implements FileHistoryService {
         return renameCache.computeIfAbsent(key, k -> gitReader.findRenamesToHead(repoId, branch, missing));
     }
 
-    private static FileListDTO.FileEntryDTO entry(String path, int sessionCount, boolean existsAtHead) {
+    private static FileListDTO.FileEntryDTO entry(String path, Set<Session> sessions, boolean existsAtHead) {
         FileListDTO.FileEntryDTO e = new FileListDTO.FileEntryDTO();
         e.setPath(path);
-        e.setSessionCount(sessionCount);
+        e.setSessionCount((int) sessions.stream()
+                .map(s -> s.getSessionId() != null ? s.getSessionId() : "save-" + s.getId()).distinct().count());
+        e.setCheckpointCount((int) sessions.stream().map(Session::getCheckpointId).distinct().count());
         e.setExistsAtHead(existsAtHead);
         return e;
     }

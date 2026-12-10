@@ -33,6 +33,7 @@
 
 <script setup lang="tsx">
 import { UButton, UDropdownMenu } from '#components'
+import IncompleteBadge from './IncompleteBadge.vue'
 import CheckpointDetailSlideover from './CheckpointDetailSlideover.vue'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import type { Row } from '@tanstack/vue-table'
@@ -87,14 +88,17 @@ const columns = [
     accessorKey: 'commitMessage',
     header: 'Commit Message',
     cell: ({ row }: { row: Row<CheckpointDTO> }) => (
-      <button
-        type="button"
-        class="group max-w-[280px] w-full text-left inline-flex items-center gap-1.5 px-1.5 py-0.5 -mx-1.5 -my-0.5 rounded hover:bg-primary/10 transition-colors"
-        title="Open checkpoint details"
-        onClick={() => openCheckpointDetail(row.original)}
-      >
-        <span class="truncate block text-primary hover:underline font-medium">{formatCommitMessage(row.original.commitMessage)}</span>
-      </button>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="group max-w-[280px] w-full text-left inline-flex items-center gap-1.5 px-1.5 py-0.5 -mx-1.5 -my-0.5 rounded hover:bg-primary/10 transition-colors"
+          title="Open checkpoint details"
+          onClick={() => openCheckpointDetail(row.original)}
+        >
+          <span class="truncate block text-primary hover:underline font-medium">{formatCommitMessage(row.original.commitMessage)}</span>
+        </button>
+        {row.original.promptsOnly && <IncompleteBadge />}
+      </div>
     ),
   },
   {

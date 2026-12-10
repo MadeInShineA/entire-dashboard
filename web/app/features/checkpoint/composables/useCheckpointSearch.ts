@@ -4,7 +4,7 @@
  * Query conditions are synced to URL so they persist across page refresh.
  */
 import { checkpointApi } from '../api/checkpoint.api'
-import type { CheckpointDTO, RepoOption } from '../types/checkpoint.types'
+import type { CheckpointDTO, CheckpointFilterParams, RepoOption } from '../types/checkpoint.types'
 import type { PagerPayload } from '~/shared/types/api'
 import { getDaysAgo } from '~/shared/utils/date'
 import { formatDate } from '~/shared/utils/date'
@@ -41,7 +41,10 @@ function parseNamesFromQuery(val: string | null | (string | null)[] | undefined)
   return str.split(ARRAY_SEP).map((s) => s.trim()).filter(Boolean)
 }
 
-export function useCheckpointSearch() {
+/** @param search what the page lists for the filters: checkpoints, or the sessions they belong to */
+export function useCheckpointSearch<T = CheckpointDTO>(
+  search: (params: CheckpointFilterParams, pager: { page: number; size: number }) => Promise<PagerPayload<T>>
+) {
   const route = useRoute()
   const router = useRouter()
 
@@ -89,8 +92,8 @@ export function useCheckpointSearch() {
     })(),
   })
 
-  const listData = ref<CheckpointDTO[]>([])
-  const listPager = ref<PagerPayload<CheckpointDTO> | null>(null)
+  const listData = shallowRef<T[]>([])
+  const listPager = shallowRef<PagerPayload<T> | null>(null)
   const isLoading = ref(false)
   const repoOptions = ref<RepoOption[]>([])
   const commitAuthorOptions = ref<string[]>([])
@@ -152,7 +155,7 @@ export function useCheckpointSearch() {
   async function fetchList() {
     isLoading.value = true
     try {
-      const res = await checkpointApi.search(filterParams.value, { page: pager.page, size: pager.size })
+      const res = await search(filterParams.value, { page: pager.page, size: pager.size })
       listData.value = res.data || []
       listPager.value = res
     } catch {

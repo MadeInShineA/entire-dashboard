@@ -65,6 +65,8 @@ export interface ParsedTranscript {
   projectRoot?: string
   messages: MessageView[]
   fileChanges: { file: string; additions: number; deletions: number }[]
+  /** Diffs, from the checkpoint's commits, of the files no edit tool call changed (edited through the shell) */
+  committedDiffs?: FileDiff[]
   stepsCount: number
 }
 

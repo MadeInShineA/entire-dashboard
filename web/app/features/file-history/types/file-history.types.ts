@@ -6,8 +6,10 @@ import type { SessionDTO } from '~/features/checkpoint/types/session.types'
 
 export interface FileEntry {
   path: string
-  /** Number of AI sessions whose files_touched lists this path */
+  /** Number of agent sessions that touched this path, each counted once */
   sessionCount: number
+  /** Number of checkpoints whose sessions touched this path */
+  checkpointCount: number
   existsAtHead: boolean
 }
 
@@ -26,6 +28,8 @@ export interface FileSession {
   touchedFile: boolean
   /** Lines of the current version attributed to this session */
   currentLines: number
+  /** Rows of the same agent session merged into this one, oldest first (client side, when showing sessions) */
+  merged?: FileSession[]
 }
 
 export interface FileLine {

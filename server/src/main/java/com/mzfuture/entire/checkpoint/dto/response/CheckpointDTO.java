@@ -60,4 +60,7 @@ public class CheckpointDTO {
 
     @Schema(description = "Update timestamp (Unix epoch ms)", example = "1704067200000")
     private Long updatedAt;
+
+    @Schema(description = "Incomplete: only prompts were recorded in its sessions, without any reply of the agent")
+    private boolean promptsOnly;
 }

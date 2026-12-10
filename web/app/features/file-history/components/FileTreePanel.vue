@@ -13,6 +13,13 @@ const emit = defineEmits<{
   select: [path: string]
 }>()
 
+const { groupBy } = useGroupBy()
+/** Sessions or checkpoints that touched a file */
+const aiCount = (path: string) => {
+  const f = entryByPath.value.get(path)
+  return (groupBy.value === 'sessions' ? f?.sessionCount : f?.checkpointCount) ?? 0
+}
+
 const query = ref('')
 const aiOnly = ref(false)
 /** Files sessions touched that were deleted since (moved files are listed under their new path) */
@@ -114,11 +121,11 @@ function toggle(path: string) {
           >{{ node.name }}</span>
           <template v-if="node.isFile">
             <span
-              v-if="(entryByPath.get(node.fullPath)?.sessionCount ?? 0) > 0"
+              v-if="aiCount(node.fullPath) > 0"
               class="shrink-0 inline-flex items-center gap-1 rounded px-1.5 text-xs text-highlighted bg-primary/15 tabular-nums"
-              :title="`${entryByPath.get(node.fullPath)!.sessionCount} AI session(s) touched this file`"
+              :title="`${aiCount(node.fullPath)} AI ${groupBy === 'sessions' ? 'session' : 'checkpoint'}(s) touched this file`"
             >
-              <UIcon name="i-lucide-sparkles" class="w-3 h-3" />{{ entryByPath.get(node.fullPath)!.sessionCount }}
+              <UIcon name="i-lucide-sparkles" class="w-3 h-3" />{{ aiCount(node.fullPath) }}
             </span>
           </template>
           <span

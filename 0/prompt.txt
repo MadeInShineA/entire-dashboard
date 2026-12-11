@@ -1,0 +1,9 @@
+in the file page, I want that if the view is set to sessions, the version dropdown selector has the different sessions rather than the checkpoints, same for opening the side panel etc, make if clean and the sessions version behavior march the checkpoint ones
+
+---
+
+check that all the other behavior also match on all the pages
+
+---
+
+Commit tag push and also update the docker compose

@@ -91,6 +91,8 @@ const CURRENT = 'current'
 const firstLine = (s?: string | null) => s?.split('\n')[0] ?? ''
 
 const shortDate = (time: number) => formatDate(new Date(time), 'YYYY-MM-DD HH:mm')
+/** A prompt can be a whole brief: keep labels to one short line */
+const clip = (s: string, max = 80) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s)
 
 /** A commit one can view the file at, with the rows (checkpoints, or sessions) it is the version of */
 interface Version {
@@ -119,7 +121,7 @@ function versionLabel(v: Version): string {
   const row = v.rows[0]!
   if (groupBy.value === 'sessions') {
     const labels = v.rows.map((r) => labelByKey.value.get(keyOf(r))).join(', ')
-    const what = promptLabel(row.session?.promptPreview) || firstLine(row.checkpoint.commitMessage)
+    const what = clip(promptLabel(row.session?.promptPreview) || firstLine(row.checkpoint.commitMessage))
     return `${labels} · ${shortDate(v.time)} · ${what}`
   }
   return `${shortDate(v.time)} · ${v.sha.slice(0, 7)} · ${firstLine(row.checkpoint.commitMessage)}`

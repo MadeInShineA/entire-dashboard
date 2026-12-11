@@ -7,6 +7,7 @@ import FileTreePanel from '~/features/file-history/components/FileTreePanel.vue'
 import { fileHistoryApi } from '~/features/file-history/api/file-history.api'
 import { groupBySession, rowsOf } from '~/features/file-history/utils/group-sessions'
 import { formatDate } from '~/shared/utils/format'
+import { promptLabel } from '~/features/checkpoint/utils/prompt'
 import type { CheckpointDTO } from '~/features/checkpoint/types/checkpoint.types'
 import type { RepoDTO } from '~/features/repository/types/repoDTO'
 import type { FileHistory, FileLine, FileList, FileSession } from '~/features/file-history/types/file-history.types'
@@ -89,35 +90,81 @@ const rowByKey = computed(() => new Map(rows.value.map((r) => [keyOf(r), r])))
 const CURRENT = 'current'
 const firstLine = (s?: string | null) => s?.split('\n')[0] ?? ''
 
-/** Checkpoint commits that touched the file, newest first: the versions one can view */
-const versions = computed(() => {
-  const seen = new Map<string, FileSession>()
-  for (const r of history.value?.sessions ?? []) {
-    if (r.checkpoint.commitSha && !seen.has(r.checkpoint.commitSha)) seen.set(r.checkpoint.commitSha, r)
-  }
-  return [...seen.values()].sort((a, b) => b.checkpoint.commitTime - a.checkpoint.commitTime)
-})
-const versionItems = computed(() => [
-  { label: `Current (${history.value?.branch ?? 'branch head'})`, value: CURRENT, icon: 'i-lucide-git-branch' },
-  ...versions.value.map((r) => ({
-    label: `${formatDate(new Date(r.checkpoint.commitTime), 'YYYY-MM-DD HH:mm')} · ${r.checkpoint.commitSha.slice(0, 7)} · ${firstLine(r.checkpoint.commitMessage)}`,
-    value: r.checkpoint.commitSha,
-    icon: 'i-lucide-history',
-  })),
-])
-/** Row of the checkpoint being viewed */
-const viewedVersion = computed(() =>
-  at.value ? versions.value.find((r) => r.checkpoint.commitSha.startsWith(at.value!)) ?? null : null
-)
+const shortDate = (time: number) => formatDate(new Date(time), 'YYYY-MM-DD HH:mm')
 
+/** A commit one can view the file at, with the rows (checkpoints, or sessions) it is the version of */
+interface Version {
+  sha: string
+  time: number
+  rows: FileSession[]
+}
+
+/**
+ * The versions one can view, newest first: the commit of each checkpoint that touched the file or, when showing
+ * sessions, the commit each session's work on the file ended with (the file after that session)
+ */
+const versions = computed<Version[]>(() => {
+  const bySha = new Map<string, Version>()
+  for (const row of rows.value) {
+    const sha = row.checkpoint.commitSha
+    if (!sha) continue
+    const v = bySha.get(sha) ?? { sha, time: row.checkpoint.commitTime, rows: [] }
+    v.rows.push(row)
+    bySha.set(sha, v)
+  }
+  return [...bySha.values()].sort((a, b) => b.time - a.time)
+})
+
+function versionLabel(v: Version): string {
+  const row = v.rows[0]!
+  if (groupBy.value === 'sessions') {
+    const labels = v.rows.map((r) => labelByKey.value.get(keyOf(r))).join(', ')
+    const what = promptLabel(row.session?.promptPreview) || firstLine(row.checkpoint.commitMessage)
+    return `${labels} · ${shortDate(v.time)} · ${what}`
+  }
+  return `${shortDate(v.time)} · ${v.sha.slice(0, 7)} · ${firstLine(row.checkpoint.commitMessage)}`
+}
+
+/** Version being viewed; null at the branch head, or at a commit that is not a version of the current grouping */
+const viewedVersion = computed(() => (at.value ? versions.value.find((v) => v.sha.startsWith(at.value!)) ?? null : null))
+/**
+ * Checkpoint whose commit is being viewed, even when it is not a version of the current grouping
+ * (e.g. a checkpoint in the middle of a session, opened from a link or before switching to sessions)
+ */
+const viewedCheckpoint = computed(() =>
+  at.value ? history.value?.sessions.find((r) => r.checkpoint.commitSha?.startsWith(at.value!))?.checkpoint ?? null : null
+)
+const checkpointLabel = (c: CheckpointDTO) => `${shortDate(c.commitTime)} · ${c.commitSha.slice(0, 7)} · ${firstLine(c.commitMessage)}`
+
+const versionItems = computed(() => {
+  const items = [
+    { label: `Current (${history.value?.branch ?? 'branch head'})`, value: CURRENT, icon: 'i-lucide-git-branch' },
+    ...versions.value.map((v) => ({ label: versionLabel(v), value: v.sha, icon: 'i-lucide-history' })),
+  ]
+  // A viewed commit that is not in the list still needs an item to show as selected
+  if (at.value && !viewedVersion.value) {
+    const c = viewedCheckpoint.value
+    items.splice(1, 0, { label: c ? checkpointLabel(c) : `Commit ${at.value.slice(0, 7)}`, value: at.value, icon: 'i-lucide-history' })
+  }
+  return items
+})
+
+const viewedTitle = computed(() => {
+  const v = viewedVersion.value
+  if (v) return groupBy.value === 'sessions' ? `After ${versionLabel(v)}` : `As of ${versionLabel(v)}`
+  const c = viewedCheckpoint.value
+  return c ? `As of ${checkpointLabel(c)}` : `As of commit ${at.value?.slice(0, 7)}`
+})
+
+/** View the file at a version, highlighting the checkpoint or session it is the version of */
 async function viewAt(sha: string | null, focus?: FileSession) {
   const next = sha === CURRENT ? null : sha
   if (next === at.value && !focus) return
+  const row = focus ?? (next ? versions.value.find((v) => v.sha === next)?.rows[0] : undefined)
   at.value = next
   writeQuery()
   await loadHistory()
-  // Highlight the session whose version this is
-  if (focus) selectedKey.value = keyOf(focus)
+  if (row) selectedKey.value = keyOf(row)
 }
 
 const aiShare = computed(() => {
@@ -236,14 +283,15 @@ function onSelectFile(p: string) {
   loadHistory()
 }
 
-/** Open a row of the list: the whole session when showing sessions, else the checkpoint on this file's diff */
-function openRow(row: FileSession) {
-  if (row.merged && row.session?.sessionId && repoId.value != null) showSessions(repoId.value, [row.session.sessionId])
-  else openDetail(row)
-}
-
-/** Open a session in the checkpoint panel: on this file's diff, or on the conversation */
-function openDetail(row: FileSession, view: 'diff' | 'conversation' = 'diff') {
+/**
+ * Open a row in the side panel: when showing sessions, the whole session and its commits; else the checkpoint,
+ * on this file's diff or on the conversation
+ */
+function openRow(row: FileSession, view: 'diff' | 'conversation' = 'diff') {
+  if (groupBy.value === 'sessions' && row.session?.sessionId && repoId.value != null) {
+    showSessions(repoId.value, [row.session.sessionId])
+    return
+  }
   detailCheckpoint.value = row.checkpoint
   detailSessionId.value = row.session?.id ?? null
   detailFocusFile.value = view === 'diff' ? path.value : null
@@ -359,8 +407,8 @@ onMounted(async () => {
                 </h3>
                 <FileSessionList
                   :rows="rows"
-                  :viewed-sha="at ? (viewedVersion?.checkpoint.commitSha ?? history.headSha) : null"
-                  :viewed-time="viewedVersion?.checkpoint.commitTime ?? null"
+                  :viewed-sha="at ? (viewedVersion?.sha ?? viewedCheckpoint?.commitSha ?? history.headSha) : null"
+                  :viewed-time="viewedVersion?.time ?? viewedCheckpoint?.commitTime ?? null"
                   :key-of="keyOf"
                   :slot-by-key="slotByKey"
                   :label-by-key="labelByKey"
@@ -391,7 +439,7 @@ onMounted(async () => {
                   <div class="flex items-center gap-2">
                     <span class="text-xs text-muted">Version</span>
                     <USelect
-                      :model-value="at ? (viewedVersion?.checkpoint.commitSha ?? at) : CURRENT"
+                      :model-value="at ? (viewedVersion?.sha ?? at) : CURRENT"
                       :items="versionItems"
                       class="w-80 max-w-[70vw]"
                       size="sm"
@@ -407,9 +455,7 @@ onMounted(async () => {
                   color="info"
                   variant="subtle"
                   icon="i-lucide-history"
-                  :title="viewedVersion
-                    ? `As of ${formatDate(new Date(viewedVersion.checkpoint.commitTime), 'YYYY-MM-DD HH:mm')} · ${firstLine(viewedVersion.checkpoint.commitMessage)}`
-                    : `As of commit ${at.slice(0, 7)}`"
+                  :title="viewedTitle"
                   :description="`The file as it was at commit ${(history.headSha ?? at).slice(0, 7)}${history.versionPath && history.versionPath !== history.path ? `, when it was ${history.versionPath}` : ''}, with each line attributed as it was then. Lines changed or removed since are included.`"
                   :actions="[{ label: 'Back to current', icon: 'i-lucide-undo-2', color: 'neutral', variant: 'outline', onClick: () => viewAt(CURRENT) }]"
                 />
@@ -428,8 +474,9 @@ onMounted(async () => {
                     :row-by-key="rowByKey"
                     :row-of-line="rowOfLine"
                     :selected-key="selectedKey"
+                    :open-label="groupBy === 'sessions' ? 'Open session' : 'Open conversation'"
                     @select="selectedKey = $event"
-                    @open="openDetail($event, 'conversation')"
+                    @open="openRow($event, 'conversation')"
                   />
                   <p v-if="history.truncated" class="text-xs text-muted">
                     Showing the first {{ history.lines.length }} lines of a longer file.

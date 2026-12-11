@@ -47,16 +47,20 @@ function edgePath(e: GraphEdge, row: number): string {
 
 const hovered = ref<string | null>(null)
 
-/** Sessions of the hovered commit: their other commits are marked when showing sessions */
-const hoveredSessions = computed(() =>
-  new Set(props.groupBy === 'sessions' ? props.commits.find((c) => c.sha === hovered.value)?.sessionIds : [])
-)
-const sharesSession = (c: GraphCommit) => c.sessionIds.some((id) => hoveredSessions.value.has(id))
-
 /** Checkpoints without session data are shown as checkpoints */
 const showSessions = (c: GraphCommit) => props.groupBy === 'sessions' && c.sessionIds.length > 0
 /** Sessions or checkpoints on a commit */
 const itemCount = (c: GraphCommit) => showSessions(c) ? c.sessionIds.length : c.checkpoints.length
+/** Keys of the sessions or checkpoints shown on a commit */
+const itemKeys = (c: GraphCommit) =>
+  showSessions(c) ? c.sessionIds.map((id) => `s:${id}`) : c.checkpoints.map((cp) => `c:${cp.id}`)
+
+/** Sessions or checkpoints of the hovered commit: their other commits are marked (both can span several commits) */
+const hoveredItems = computed(() => {
+  const c = props.commits.find((c) => c.sha === hovered.value)
+  return new Set(c ? itemKeys(c) : [])
+})
+const sharesItem = (c: GraphCommit) => itemKeys(c).some((key) => hoveredItems.value.has(key))
 
 const firstAgent = (c: GraphCommit) => c.checkpoints.find((cp) => cp.agent)?.agent ?? null
 /**
@@ -131,7 +135,7 @@ function tooltip(c: GraphCommit) {
         class="flex items-center gap-3 pr-2 border-b border-default/40 text-sm transition-opacity"
         :class="[
           row.commit.checkpoints.length ? 'cursor-pointer hover:bg-elevated/70' : 'hover:bg-elevated/40',
-          sharesSession(row.commit) ? 'bg-primary/10' : '',
+          sharesItem(row.commit) ? 'bg-primary/10' : '',
           dimPlain && !row.commit.checkpoints.length && hovered !== row.commit.sha ? 'opacity-45' : '',
         ]"
         :style="{ height: `${ROW}px`, paddingLeft: `${graphWidth}px` }"
@@ -160,7 +164,9 @@ function tooltip(c: GraphCommit) {
 
         <div v-if="row.commit.checkpoints.length" class="flex items-center gap-2 shrink-0">
           <IncompleteBadge v-if="row.commit.promptsOnly" />
-          <span v-if="showSessions(row.commit)" class="font-mono text-xs text-muted">{{ row.commit.sessionIds[0]!.slice(0, 8) }}</span>
+          <span class="font-mono text-xs text-muted">{{
+            showSessions(row.commit) ? row.commit.sessionIds[0]!.slice(0, 8) : row.commit.checkpoints[0]!.checkpointId.slice(0, 8)
+          }}</span>
           <AgentBadge :agent="firstAgent(row.commit)" />
           <UTooltip
             v-if="itemCount(row.commit) > 1"
@@ -172,7 +178,7 @@ function tooltip(c: GraphCommit) {
             v-if="commitTokens(row.commit).tokens"
             :text="commitTokens(row.commit).estimated
               ? 'Estimate: some of these checkpoints span several commits, so their tokens are shared between those commits in proportion to the lines changed in each'
-              : 'Tokens of the checkpoints on this commit'"
+              : `Tokens of the ${showSessions(row.commit) ? 'sessions' : 'checkpoints'} on this commit`"
           >
             <span class="hidden md:inline text-xs text-muted tabular-nums">
               {{ commitTokens(row.commit).estimated ? '~' : '' }}{{ formatTokenCount(commitTokens(row.commit).tokens) }} tok

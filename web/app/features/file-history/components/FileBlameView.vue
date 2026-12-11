@@ -19,6 +19,8 @@ const props = defineProps<{
   /** The checkpoint's row a line comes from, even when rows are merged by session */
   rowOfLine: (line: FileLine) => FileSession | null
   selectedKey: number | null
+  /** Label of the card's button that opens the side panel */
+  openLabel?: string
 }>()
 
 const emit = defineEmits<{
@@ -66,6 +68,13 @@ const peekKey = computed(() => (peekLine.value != null ? rows.value[peekLine.val
 /** The clicked line: its own commit can differ from the checkpoint's (a checkpoint can span several commits) */
 const peekRow = computed(() => (peekLine.value != null ? rows.value[peekLine.value - 1] ?? null : null))
 const peekSession = computed(() => (peekRow.value ? props.rowOfLine(peekRow.value.line) : null))
+/** When rows are merged by session: which of the session's checkpoints the line comes from, e.g. "2 of 3" */
+const peekCheckpointOf = computed(() => {
+  const merged = peekKey.value != null ? props.rowByKey.get(peekKey.value)?.merged : undefined
+  if (!merged || merged.length < 2 || !peekSession.value) return null
+  const i = merged.findIndex((r) => r.checkpoint.id === peekSession.value!.checkpoint.id)
+  return i < 0 ? null : `${i + 1} of ${merged.length}`
+})
 /**
  * Other sessions whose checkpoint is on the same commit and touched this file: a commit carrying several
  * checkpoints (squashed or regrouped commits, a squash merge) cannot be split line by line
@@ -207,6 +216,7 @@ const peekLinesOwned = computed(() =>
                         {{ peekSession.checkpoint.commitMessage?.split('\n')[0] }}
                       </template>
                       · {{ peekLinesOwned }} line{{ peekLinesOwned === 1 ? '' : 's' }} of this file
+                      <template v-if="peekCheckpointOf">· from checkpoint {{ peekCheckpointOf }} of the session</template>
                     </p>
                     <p v-if="peekShared.length" class="text-xs text-muted">
                       <UIcon name="i-lucide-git-merge" class="w-3 h-3 align-middle" />
@@ -258,7 +268,7 @@ const peekLinesOwned = computed(() =>
                     size="sm"
                     @click="emit('open', peekSession)"
                   >
-                    Open conversation
+                    {{ openLabel ?? 'Open conversation' }}
                   </UButton>
                 </div>
               </div>

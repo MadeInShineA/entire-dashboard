@@ -229,7 +229,7 @@ onMounted(async () => {
                 Nodes with an agent symbol are commits made in an AI session: click the row to open the session, hover it to mark the session's other commits.
               </template>
               <template v-else>
-                Nodes with an agent symbol are commits linked to an AI checkpoint: click the row to open its checkpoints and sessions.
+                Nodes with an agent symbol are commits linked to an AI checkpoint: click the row to open its checkpoints and sessions, hover it to mark the checkpoint's other commits.
               </template>
               Hover a row for the full message.
             </span>

@@ -28,10 +28,13 @@
 </template>
 
 <script setup lang="tsx">
+import { UButton, UDropdownMenu } from '#components'
 import IncompleteBadge from './IncompleteBadge.vue'
 import SessionDetailSlideover from './SessionDetailSlideover.vue'
+import type { DropdownMenuItem } from '@nuxt/ui'
 import type { Row } from '@tanstack/vue-table'
-import type { SessionSummary } from '../types/session.types'
+import { openExternal } from '~/shared/utils/browser'
+import type { SessionCommit, SessionSummary } from '../types/session.types'
 import type { PagerPayload } from '~/shared/types/api'
 import { promptLabel } from '../utils/prompt'
 import { formatTokenCount } from '~/shared/utils/format'
@@ -150,5 +153,36 @@ const columns = [
       </div>
     ),
   },
+  {
+    id: 'actions',
+    cell: ({ row }: { row: Row<SessionSummary> }) => (
+      <div class="text-right">
+        <UDropdownMenu content={{ align: 'end' }} items={getRowMenuItems(row)}>
+          <UButton icon="i-lucide-ellipsis-vertical" color="neutral" variant="ghost" class="ml-auto" />
+        </UDropdownMenu>
+      </div>
+    ),
+  },
 ]
+
+function getRowMenuItems(row: Row<SessionSummary>): DropdownMenuItem[] {
+  // Commits are latest first
+  const commitUrl = row.original.commits.find((c: SessionCommit) => c.commitUrl)?.commitUrl
+  return [
+    { type: 'label', label: 'Actions' },
+    {
+      label: 'View details',
+      icon: 'i-lucide-eye',
+      onSelect: () => openSession(row.original),
+    },
+    {
+      label: 'View latest commit in git repository',
+      icon: 'i-lucide-external-link',
+      disabled: !commitUrl,
+      onSelect: () => {
+        if (commitUrl) openExternal(commitUrl)
+      },
+    },
+  ]
+}
 </script>
